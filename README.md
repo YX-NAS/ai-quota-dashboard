@@ -1,6 +1,6 @@
 # 🎯 AI 额度看板
 
-[English](README.en.md) | 中文 | [v1.8.5 发布说明](https://github.com/YX-NAS/ai-quota-dashboard/releases/tag/v1.8.5)
+[English](README.en.md) | 中文 | [v1.9.0 发布说明](https://github.com/YX-NAS/ai-quota-dashboard/releases/tag/v1.9.0)
 
 macOS 14+（Apple Silicon）发布包内含已编译的桌面卡片。解压后运行 `./start-all.sh`（需要 Node.js ≥22.13）。桌面卡片右键菜单可开关游戏模式或添加游戏。
 

@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.9.0] - 2026-11-30
+
+- 自用版发布基线，包含现有本机采集、套餐额度与价格统计，以及 Mac 桌面卡片和游戏模式。
+- 桌面折叠态的 Google AI Pro 与 ChatGPT、MiniMax 共用紧凑额度样式，分别显示 Gemini 和 Claude/GPT 的 5 小时已用百分比。
+- 后续产品化版本从 2.0.0 起编号。
+
 ## [1.8.5] - 2026-11-30
 
 - Mac 桌面卡片显示 Google AI Pro 月费和采样时间，Gemini Models 与 Claude and GPT Models 分别使用和 ChatGPT、MiniMax 一致的 5 小时及周额度条。

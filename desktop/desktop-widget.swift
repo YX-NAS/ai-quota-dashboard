@@ -401,9 +401,25 @@ struct PlanTitle: View {
     }
 }
 
+struct CompactQuota: View {
+    let name: String
+    let used: Double?
+
+    var body: some View {
+        let color = used.map { barColor(Int($0.rounded())) } ?? Color.secondary
+        HStack(spacing: 3) {
+            Circle().fill(color).frame(width: 5, height: 5)
+            Text(name).font(.system(size: 10)).foregroundStyle(.secondary)
+            Text(used.map { "\(Int($0.rounded()))%" } ?? "—")
+                .font(.system(size: 10, design: .monospaced))
+                .foregroundStyle(color)
+        }
+        .lineLimit(1).fixedSize(horizontal: true, vertical: false)
+    }
+}
+
 struct GoogleProQuotaView: View {
     let quota: GoogleProQuota
-    let compact: Bool
 
     private func quotaBar(_ label: String, remaining: Double?) -> Bar {
         let used = remaining.map { 100 - $0 }
@@ -411,39 +427,14 @@ struct GoogleProQuotaView: View {
         return Bar(label: label, pct: used.map { Int($0.rounded()) }, reset: nil, percentageText: percentage)
     }
 
-    private func remaining(_ value: Double?) -> some View {
-        Text(value.map { $0.formatted(.number.precision(.fractionLength(0...2))) + "%" } ?? "—")
-            .font(.system(size: 10, design: .monospaced))
-            .foregroundStyle(value.map { barColor(Int((100 - $0).rounded())) } ?? Color.secondary)
-            .frame(width: 48, alignment: .trailing)
-    }
-
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             PlanTitle(name: "Google AI Pro", cost: quota.monthlyPrice)
-            if compact {
-                HStack {
-                    Text("剩余额度")
-                    Spacer()
-                    Text("5 小时").frame(width: 48, alignment: .trailing)
-                    Text("每周").frame(width: 48, alignment: .trailing)
-                }
-                .font(.system(size: 9)).foregroundStyle(.secondary)
-                ForEach(quota.groups, id: \.name) { group in
-                    HStack {
-                        Text(group.name).font(.system(size: 10)).lineLimit(1)
-                        Spacer(minLength: 2)
-                        remaining(group.fiveHour)
-                        remaining(group.weekly)
-                    }
-                }
-            } else {
-                ForEach(quota.groups, id: \.name) { group in
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(group.name).font(.system(size: 9)).foregroundStyle(.secondary)
-                        quotaBar("5h", remaining: group.fiveHour)
-                        quotaBar("周", remaining: group.weekly)
-                    }
+            ForEach(quota.groups, id: \.name) { group in
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(group.name).font(.system(size: 9)).foregroundStyle(.secondary)
+                    quotaBar("5h", remaining: group.fiveHour)
+                    quotaBar("周", remaining: group.weekly)
                 }
             }
             Text(quota.sampledAt.map { "采样 " + $0.formatted(.dateTime.month().day().hour().minute()) } ?? "暂无采样")
@@ -532,15 +523,31 @@ struct CardView: View {
                     HStack(spacing: 10) {
                         Text("5h").font(.system(size: 10)).foregroundStyle(.tertiary)
                         ForEach(store.data.quotas, id: \.shortName) { q in
-                            HStack(spacing: 3) {
-                                Circle().fill(barColor(q.fiveHour.usedPercent ?? 0)).frame(width: 5, height: 5)
-                                Text(q.shortName).font(.system(size: 10)).foregroundStyle(.secondary)
-                                Text(q.fiveHour.usedPercent != nil ? "\(q.fiveHour.usedPercent!)%" : "—")
-                                    .font(.system(size: 10, design: .monospaced))
-                                    .foregroundStyle(q.fiveHour.usedPercent.map(barColor) ?? Color.secondary)
-                            }
-                            .lineLimit(1).fixedSize(horizontal: true, vertical: false)
+                            CompactQuota(name: q.shortName, used: q.fiveHour.usedPercent.map(Double.init))
                         }
+                    }
+                    if let quota = store.data.googlePro {
+                        let label = Text("Google AI Pro").font(.system(size: 10)).foregroundStyle(.tertiary)
+                            .fixedSize(horizontal: true, vertical: false)
+                        let groups = HStack(spacing: 6) {
+                            ForEach(quota.groups, id: \.name) { group in
+                                CompactQuota(
+                                    name: group.name == "Gemini Models" ? "Gemini" : "Claude/GPT",
+                                    used: group.fiveHour.map { 100 - $0 }
+                                )
+                            }
+                        }
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 6) {
+                                label
+                                groups
+                            }
+                            VStack(alignment: .leading, spacing: 3) {
+                                label
+                                groups
+                            }
+                        }
+                        .help("Google AI Pro · 5 小时已用额度")
                     }
                     if store.data.goalCny > 0 {
                         Text(String(format: "🎯 目标 %.0f%%  ¥%.0f/¥%.0f %@", store.data.goalPct, store.data.cny, store.data.goalCny,
@@ -611,7 +618,7 @@ struct CardView: View {
                     .padding(.top, 2)
                 }
                 if let quota = store.data.googlePro {
-                    GoogleProQuotaView(quota: quota, compact: false)
+                    GoogleProQuotaView(quota: quota)
                 }
                 // ---------- VPN 流量包（订阅计量服务端账单；未配置/采集失败整行隐藏，同网页 skip 口径） ----------
                 if store.data.vpnPct >= 0 {
@@ -673,9 +680,6 @@ struct CardView: View {
                     }
                     .padding(.top, 2)
                 }
-            }
-            if store.data.ok, store.data.collapsed, let quota = store.data.googlePro {
-                GoogleProQuotaView(quota: quota, compact: true)
             }
         }
         .padding(14)
