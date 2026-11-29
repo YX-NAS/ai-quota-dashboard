@@ -1,6 +1,8 @@
 # 🎯 AI 额度看板
 
-[English](README.en.md) | 中文 | [v1.8.4 发布说明](https://github.com/YX-NAS/ai-quota-dashboard/releases/tag/v1.8.4)
+[English](README.en.md) | 中文 | [v1.8.5 发布说明](https://github.com/YX-NAS/ai-quota-dashboard/releases/tag/v1.8.5)
+
+macOS 14+（Apple Silicon）发布包内含已编译的桌面卡片。解压后运行 `./start-all.sh`（需要 Node.js ≥22.13）。桌面卡片右键菜单可开关游戏模式或添加游戏。
 
 ![Node](https://img.shields.io/badge/node-%E2%89%A522.13-339933?logo=node.js&logoColor=white)
 ![License](https://img.shields.io/badge/license-MIT-blue)
@@ -92,7 +94,7 @@ Windows 懒人一键全套（服务 + 托盘 ⚡ + 桌面卡片），双击 `sta
 | DeepSeek Harness | `~/.dsh/sessions/**/session.v4.jsonl.zstd`（zstd 多帧会话） |
 | Antigravity IDE | `~/.gemini/antigravity/conversations/*.db`（共享库，会话数与生成记录数） |
 
-Antigravity IDE 卡片可展开查看[官方模型及套餐可用性](https://antigravity.google/docs/models?app=antigravity-ide)。Google AI Pro 出现在「套餐性价比」和「套餐统计」，默认使用[美国官网参考价](https://one.google.com/about/plans?gl=US&hl=en-US) US$19.99/月。可在「设置 → 订阅套餐」添加同名条目覆盖实付金额。统计卡展示[付费 Pro 额度规则](https://antigravity.google/docs/plans?hl=en)和本机累计活动。账户实时余量、套餐 Token 和 API 等价成本暂无数据。云端只读展示端显示套餐和模型信息。
+Antigravity IDE 卡片可展开查看[官方模型及套餐可用性](https://antigravity.google/docs/models?app=antigravity-ide)。Google AI Pro 出现在「套餐性价比」和「套餐统计」，默认使用[美国官网参考价](https://one.google.com/about/plans?gl=US&hl=en-US) US$19.99/月。可在「设置 → 订阅套餐」添加同名条目覆盖实付金额。统计卡展示[付费 Pro 额度规则](https://antigravity.google/docs/plans?hl=en)和本机累计活动。可在设置录入官方 `/usage` 的两组额度读数，网页与 Mac 桌面卡片显示采样时间。Antigravity 卡片按本地可读取的 Token 估算模型费用。
 
 | 套餐实时额度（查得到就显示，查不到就跳过） | 凭证从哪来 |
 |---|---|

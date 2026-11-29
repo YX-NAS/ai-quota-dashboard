@@ -48,6 +48,31 @@ const ANTIGRAVITY_MODELS = [
   ['GPT-OSS 120B', 'Free / Plus / Pro / Ultra', true],
 ];
 
+function antigravityCosts(usage) {
+  const today = todayKey();
+  const week = weekStartKey();
+  const models = new Map();
+  let todayCost = null, weekCost = null;
+  for (const [day, entries] of Object.entries(usage?.daily || {})) {
+    if (day < week || day > today) continue;
+    for (const [model, row] of Object.entries(entries)) {
+      const total = models.get(model) || { requests: 0, cny: null };
+      total.requests += row.requests;
+      if (row.equivalentCny != null) {
+        total.cny = (total.cny ?? 0) + row.equivalentCny;
+        weekCost = (weekCost ?? 0) + row.equivalentCny;
+        if (day === today) todayCost = (todayCost ?? 0) + row.equivalentCny;
+      }
+      models.set(model, total);
+    }
+  }
+  if (!models.size) return '<div class="quota-line"><span>本周模型等价费用</span><span class="mut">暂无可计量记录</span></div>';
+  return `<div class="quota-line"><span>今日等价费用</span><span>${todayCost == null ? '暂无可计价记录' : fmtCny(todayCost)}</span></div>
+    <details><summary>本周模型等价费用 · ${weekCost == null ? '暂无可计价记录' : fmtCny(weekCost)}</summary><ul>${[...models].map(([model, row]) =>
+    `<li>${esc(model === 'unknown' ? '模型未识别' : model)} · ${fmt(row.requests)} 条 · ${row.cny == null ? '暂无单价' : fmtCny(row.cny)}</li>`
+  ).join('')}</ul><p class="mut">按本地可读取的 Token 和 API 单价估算。</p></details>`;
+}
+
 function antigravityCard() {
   const { key, name, color } = ANTIGRAVITY_CARD;
   const usage = snap.antigravityUsage;
@@ -64,23 +89,24 @@ function antigravityCard() {
     <div class="rows">${counts}</div>
     ${usage ? '<div class="fresh">本地累计 · Antigravity 客户端共享会话库</div>' : ''}
     ${error ? `<div class="fresh err">${esc(error)}</div>` : ''}
-    <details>
+    ${antigravityCosts(usage)}
+    <details data-antigravity-models>
       <summary>支持的模型（按套餐）</summary>
       <ul>${models}</ul>
       <p class="mut">¹ 付费 Pro 或符合资格的设备试用。</p>
-      <a href="https://antigravity.google/docs/models?app=antigravity-ide">Google 官方模型清单</a> <small class="mut">（核对于 2026-11-26）</small>
+      <a href="https://antigravity.google/docs/models?app=antigravity-ide">Google 官方模型清单</a> <small class="mut">（核对于 2026-11-28）</small>
     </details>
   </div>`;
 }
 
 // 套餐实时额度卡（5h / 周窗口）
-function quotaBar(label, used, resetMs) {
+function quotaBar(label, used, resetMs, decimals = 1) {
   if (used == null) return `<div class="quota-line"><span>${label}</span><span class="mut">不可用</span></div>`;
-  used = Math.round(used * 10) / 10; // 浮点取整，避免「剩 12.700000000000003%」
+  used = Number(used.toFixed(decimals)); // 浮点取整，避免「剩 12.700000000000003%」
   const cls = used > 85 ? 'over' : used > 60 ? 'warn' : '';
   const reset = resetMs ? ` · 剩 ${Math.floor(resetMs / 3600e3)}h${Math.floor(resetMs % 3600e3 / 60e3)}m` : '';
   return `<div class="bar"><i class="${cls}" style="width:${Math.min(used, 100)}%"></i></div>
-    <div class="quota-line"><span>${label} 已用 ${used}%</span><span class="mut">剩 ${Math.round((100 - used) * 10) / 10}%${reset}</span></div>`;
+    <div class="quota-line"><span>${label} 已用 ${used}%</span><span class="mut">剩 ${Number((100 - used).toFixed(decimals))}%${reset}</span></div>`;
 }
 // 额度卡降级策略：未配置类原因（未找到/未配置/无凭证）且从未成功 → 整卡不渲染；
 // 曾成功过之后失败 → 显示失败态；其他失败原因（超时/接口异常）→ 也提示失败
@@ -126,12 +152,18 @@ export function renderQuotaCards() {
     live: false,
     note: 'Antigravity IDE · 付费 Pro',
     cost: esc(pro.cost),
-    body: `<div class="quota-line"><span>5 小时窗口</span><span class="mut">每 5 小时刷新，受周上限约束</span></div>
-      <div class="quota-line"><span>周窗口</span><span class="mut">付费 Pro 周上限较高 · 账户实时余量暂不可用</span></div>
+    body: [['Gemini Models', 'gemini'], ['Claude and GPT Models', 'claudeGpt']].map(([name, key]) =>
+      `<h4>${name}</h4>${['FiveHour', 'Weekly'].map((window, index) => {
+        const remaining = snap.plans.antigravityQuota?.[key + window];
+        return quotaBar(index ? '周窗口' : '5 小时窗口', Number.isFinite(remaining) ? 100 - remaining : null, null, 2);
+      }).join('')}`
+    ).join('') + `
       <div class="quota-line"><span>本机累计活动</span><span class="mut">${usage
         ? `${fmt(usage.conversations)} 个会话 · ${fmt(usage.generations)} 条生成记录`
         : '暂无本地统计'}</span></div>`,
-    fresh: `${esc(pro.label)} · <a href="https://antigravity.google/docs/plans?hl=en">官方额度规则</a>${usage ? ' · 活动来自共享会话库' : ''}`,
+    fresh: `${snap.plans.antigravityQuota?.sampledAt
+      ? '官方读数采样于 ' + new Date(snap.plans.antigravityQuota.sampledAt).toLocaleString('zh-CN')
+      : '可在设置录入官方 /usage 读数'} · ${esc(pro.label)} · <a href="https://antigravity.google/docs/plans?hl=en">官方额度规则</a>${usage ? ' · 活动来自共享会话库' : ''}`,
   });
 
   const cgq = snap.chatgptQuota;
@@ -522,7 +554,7 @@ export function renderCards() {
   // 卡片网格里只放真正的卡片（auto-fit 才能折叠空轨道、让剩余卡片拉伸铺满）；
   // 折叠条/提示条放独立容器 #cardsAux，整行显示
   const cards = document.getElementById('cards');
-  const modelsOpen = cards.querySelector('[data-key="antigravity"] details')?.open;
+  const modelsOpen = cards.querySelector('[data-antigravity-models]')?.open;
   cards.innerHTML =
     TOOLS.filter(t => rowStatOf(t.key) && !hiddenSet.has(t.key)).map(buildCard).join('')
     + (hiddenSet.has(ANTIGRAVITY_CARD.key) ? '' : antigravityCard())
@@ -535,7 +567,7 @@ export function renderCards() {
     safeSet(idleToolsKey, idleExpanded ? '0' : '1');
     renderCards();
   });
-  const modelDetails = cards.querySelector('[data-key="antigravity"] details');
+  const modelDetails = cards.querySelector('[data-antigravity-models]');
   if (modelDetails && modelsOpen) modelDetails.open = true;
   applyCardOrder('cards');
 }

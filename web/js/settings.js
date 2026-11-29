@@ -271,6 +271,13 @@ function bindSubsEditor() {
 }
 
 // 面板渲染与事件绑定合并成一个函数：单价在线应用后要整体重渲染（覆盖表已变）
+const ANTIGRAVITY_QUOTA_FIELDS = [
+  ['geminiFiveHour', 'Gemini Models · 5 小时'],
+  ['geminiWeekly', 'Gemini Models · 周'],
+  ['claudeGptFiveHour', 'Claude and GPT Models · 5 小时'],
+  ['claudeGptWeekly', 'Claude and GPT Models · 周'],
+];
+
 function renderSettingsBody(p) {
   const qk = p.quotaKeys || {};
   // 智谱「其他 Key」回显：脱敏数组 → 每行「名称 | 掩码」（label 空则只出 key）
@@ -293,6 +300,12 @@ function renderSettingsBody(p) {
     [...TOOLS, ANTIGRAVITY_CARD].map(t => `<label class="ck"><input data-hide="${t.key}" type="checkbox" ${(p.hiddenCards || []).includes(t.key) ? '' : 'checked'}> ${t.name}</label>`).join('') +
     `</div>` +
     renderSubsEditor(p.subscriptions) +
+    `<hr><div class="qk-hint">Google AI Pro · 从 Antigravity /usage 录入剩余百分比。</div>` +
+    ANTIGRAVITY_QUOTA_FIELDS.map(([key, name]) =>
+      `<label>${name} · 剩余 %<input data-ag-quota="${key}" type="number" min="0" max="100" step="0.01"
+        value="${Number.isFinite(p.antigravityQuota?.[key]) ? p.antigravityQuota[key] : ''}"></label>`
+    ).join('') +
+    `<label class="ck"><input id="sAgQuotaSample" type="checkbox"> 保存本次额度采样（含读数相同的情况）</label>` +
     `<hr><div class="qk-hint">额度 / 余额 Key —— 已配置的显示为脱敏（如 <code>88b9…GXlN</code>），不改即保留；清空 = 回退自动发现；输入新值 = 覆盖</div>` +
     QUOTA_KEY_FIELDS.map(([t, f, label]) =>
       `<label>${label}</label>
@@ -426,6 +439,12 @@ document.getElementById('settingsSave').onclick = async () => {
       tools: get('tools').split(/[,，]/).map(s => s.trim()).filter(Boolean),
     });
   });
+  const quotaInputs = [...document.querySelectorAll('[data-ag-quota]')];
+  const applyQuota = document.getElementById('sAgQuotaSample')?.checked ||
+    quotaInputs.some(input => input.value !== input.defaultValue);
+  const antigravityQuota = applyQuota ? Object.fromEntries(quotaInputs
+    .filter(input => input.value !== '')
+    .map(input => [input.dataset.agQuota, Number(input.value)])) : undefined;
   try {
     const r = await fetch('/api/plans', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -435,7 +454,7 @@ document.getElementById('settingsSave').onclick = async () => {
           cny: Number(document.getElementById('sGoal').value) || 0,
           networkGB: Number((document.getElementById('sNetGoal') || {}).value) || 0,
         },
-        plans, quotaKeys, priceOverrides, alerts, hiddenCards, subscriptions,
+        plans, quotaKeys, priceOverrides, alerts, hiddenCards, subscriptions, antigravityQuota,
         priceSource: {
           url: (document.getElementById('sPriceUrl') || {}).value?.trim() || '',
           auto: (document.getElementById('sPriceAuto') || {}).checked === true,

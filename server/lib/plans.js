@@ -166,6 +166,16 @@ function applyPlansUpdate(current, body) {
   const next = JSON.parse(JSON.stringify(current || {}));
   const num = v => Number(v);
 
+  // 官方 /usage 的人工采样值，单位是剩余百分比。
+  if (body && body.antigravityQuota && typeof body.antigravityQuota === 'object') {
+    const windows = {};
+    for (const key of ['geminiFiveHour', 'geminiWeekly', 'claudeGptFiveHour', 'claudeGptWeekly']) {
+      const value = body.antigravityQuota[key];
+      if (typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 100) windows[key] = value;
+    }
+    next.antigravityQuota = { ...windows, sampledAt: Date.now() };
+  }
+
   // 汇率：必须有限正数
   if (body && body.usdCnyRate != null) {
     const n = num(body.usdCnyRate);

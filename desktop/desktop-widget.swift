@@ -3,6 +3,7 @@
 // 编译: swiftc -O -o AIQuotaWidget.app/Contents/MacOS/AIQuotaWidget desktop-widget.swift
 import Cocoa
 import SwiftUI
+import UniformTypeIdentifiers
 
 // 看板端口发现：① 环境变量 AI_QUOTA_PORT ② 仓库根 config/.port（bundlePath 上跳两级）③ 默认 7788，启动读一次后缓存
 func serverPort() -> Int {
@@ -43,6 +44,46 @@ struct PlanQuota {
     var costText = ""            // 月费标注（$19.9/月·≈¥143 / ¥119/月）
     var fiveHour = QuotaWindow(); var weekly = QuotaWindow()
 }
+struct GoogleProQuota {
+    struct Group {
+        let name: String
+        let fiveHour: Double?
+        let weekly: Double?
+    }
+
+    let monthlyPrice: String
+    let sampledAt: Date?
+    let groups: [Group]
+
+    init(plans: [String: Any]) {
+        let subscriptions = plans["subscriptions"] as? [[String: Any]] ?? []
+        let subscription = subscriptions.first {
+            ($0["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "google ai pro"
+        }
+        if let price = subscription?["payCnyPerMonth"] as? NSNumber, price.doubleValue > 0 {
+            monthlyPrice = String(format: "¥%.2f/月", price.doubleValue)
+        } else if let price = subscription?["usdPerMonth"] as? NSNumber, price.doubleValue > 0 {
+            monthlyPrice = String(format: "$%.2f/月", price.doubleValue)
+        } else {
+            monthlyPrice = "$19.99/月 · 美区参考"
+        }
+        let quota = plans["antigravityQuota"] as? [String: Any]
+        func remaining(_ key: String) -> Double? {
+            guard let value = (quota?[key] as? NSNumber)?.doubleValue, (0...100).contains(value) else { return nil }
+            return value
+        }
+        if let timestamp = (quota?["sampledAt"] as? NSNumber)?.doubleValue, timestamp.isFinite, timestamp > 0 {
+            sampledAt = Date(timeIntervalSince1970: timestamp / 1000)
+        } else {
+            sampledAt = nil
+        }
+        groups = [
+            Group(name: "Gemini Models", fiveHour: remaining("geminiFiveHour"), weekly: remaining("geminiWeekly")),
+            Group(name: "Claude and GPT Models", fiveHour: remaining("claudeGptFiveHour"), weekly: remaining("claudeGptWeekly")),
+        ]
+    }
+}
+
 // 按量服务商行（与网页「按量统计」区对齐：今日/本月费用 + 余额 + Key 健康）
 struct PaygRowData {
     var id = ""                  // providerId 作稳定 id（同厂商多 provider 已并为一行，id 取首个）
@@ -57,6 +98,7 @@ struct WidgetData {
     var req = 0, tok = 0
     var cny = 0.0, payUsd = 0.0
     var quotas: [PlanQuota] = []
+    var googlePro: GoogleProQuota?
     var payg: [PaygRowData] = []
     var paygToday = 0.0          // 按量服务商今日费用合计
     var fetchedAt = Date.distantPast
@@ -140,6 +182,7 @@ func fetchWidgetData() -> WidgetData {
         }
         // 套餐月费文案（USD 真实订阅价优先，附 ¥ 折算；否则用等价月额度）
         let plansObj = obj["plans"] as? [String: Any]
+        if let plansObj { r.googlePro = GoogleProQuota(plans: plansObj) }
         let plansPlans = plansObj?["plans"] as? [String: Any]
         let fx = ((plansObj?["usdCnyRate"] as? NSNumber)?.doubleValue ?? 7.2)
         func costText(_ toolKey: String) -> String {
@@ -313,6 +356,7 @@ func shortVendor(_ vendor: String, _ label: String) -> String {
 
 struct Bar: View {
     let label: String; let pct: Int?; let reset: Double?
+    var percentageText: String? = nil
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack {
@@ -320,7 +364,7 @@ struct Bar: View {
                     .lineLimit(1).fixedSize(horizontal: true, vertical: false)
                 Spacer()
                 if let p = pct {
-                    Text("\(p)% · \(fmtReset(reset))").font(.system(size: 10, design: .monospaced))
+                    Text(percentageText ?? "\(p)% · \(fmtReset(reset))").font(.system(size: 10, design: .monospaced))
                         .foregroundStyle(p > 85 ? Color.red : Color.secondary)
                         .lineLimit(1).fixedSize(horizontal: true, vertical: false)
                 } else { Text("—").font(.system(size: 10)).foregroundStyle(.secondary) }
@@ -337,6 +381,75 @@ struct Bar: View {
                 }
             }.frame(height: 4)
         }
+    }
+}
+
+struct PlanTitle: View {
+    let name: String
+    let cost: String
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Text(name).font(.system(size: 10, weight: .medium)).foregroundStyle(.secondary)
+                .lineLimit(1).fixedSize(horizontal: true, vertical: false)
+            if !cost.isEmpty {
+                Text(cost).font(.system(size: 9)).foregroundStyle(.green)
+                    .lineLimit(1).fixedSize(horizontal: true, vertical: false)
+            }
+            Spacer()
+        }
+    }
+}
+
+struct GoogleProQuotaView: View {
+    let quota: GoogleProQuota
+    let compact: Bool
+
+    private func quotaBar(_ label: String, remaining: Double?) -> Bar {
+        let used = remaining.map { 100 - $0 }
+        let percentage = used.map { $0.formatted(.number.precision(.fractionLength(0...2))) + "%" }
+        return Bar(label: label, pct: used.map { Int($0.rounded()) }, reset: nil, percentageText: percentage)
+    }
+
+    private func remaining(_ value: Double?) -> some View {
+        Text(value.map { $0.formatted(.number.precision(.fractionLength(0...2))) + "%" } ?? "—")
+            .font(.system(size: 10, design: .monospaced))
+            .foregroundStyle(value.map { barColor(Int((100 - $0).rounded())) } ?? Color.secondary)
+            .frame(width: 48, alignment: .trailing)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            PlanTitle(name: "Google AI Pro", cost: quota.monthlyPrice)
+            if compact {
+                HStack {
+                    Text("剩余额度")
+                    Spacer()
+                    Text("5 小时").frame(width: 48, alignment: .trailing)
+                    Text("每周").frame(width: 48, alignment: .trailing)
+                }
+                .font(.system(size: 9)).foregroundStyle(.secondary)
+                ForEach(quota.groups, id: \.name) { group in
+                    HStack {
+                        Text(group.name).font(.system(size: 10)).lineLimit(1)
+                        Spacer(minLength: 2)
+                        remaining(group.fiveHour)
+                        remaining(group.weekly)
+                    }
+                }
+            } else {
+                ForEach(quota.groups, id: \.name) { group in
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(group.name).font(.system(size: 9)).foregroundStyle(.secondary)
+                        quotaBar("5h", remaining: group.fiveHour)
+                        quotaBar("周", remaining: group.weekly)
+                    }
+                }
+            }
+            Text(quota.sampledAt.map { "采样 " + $0.formatted(.dateTime.month().day().hour().minute()) } ?? "暂无采样")
+                .font(.system(size: 9)).foregroundStyle(.secondary)
+        }
+        .padding(.top, 3)
     }
 }
 
@@ -491,19 +604,14 @@ struct CardView: View {
                 // ---------- 套餐统计（月费标注 + 5h/周额度条） ----------
                 ForEach(store.data.quotas, id: \.shortName) { q in
                     VStack(alignment: .leading, spacing: 3) {
-                        HStack(spacing: 5) {
-                            Text(q.shortName).font(.system(size: 10, weight: .medium)).foregroundStyle(.secondary)
-                                .lineLimit(1).fixedSize(horizontal: true, vertical: false)
-                            if !q.costText.isEmpty {
-                                Text(q.costText).font(.system(size: 9)).foregroundStyle(.green)
-                                    .lineLimit(1).fixedSize(horizontal: true, vertical: false)
-                            }
-                            Spacer()
-                        }
+                        PlanTitle(name: q.shortName, cost: q.costText)
                         Bar(label: "5h", pct: q.fiveHour.usedPercent, reset: q.fiveHour.resetMsLeft)
                         Bar(label: "周", pct: q.weekly.usedPercent, reset: q.weekly.resetMsLeft)
                     }
                     .padding(.top, 2)
+                }
+                if let quota = store.data.googlePro {
+                    GoogleProQuotaView(quota: quota, compact: false)
                 }
                 // ---------- VPN 流量包（订阅计量服务端账单；未配置/采集失败整行隐藏，同网页 skip 口径） ----------
                 if store.data.vpnPct >= 0 {
@@ -565,6 +673,9 @@ struct CardView: View {
                     }
                     .padding(.top, 2)
                 }
+            }
+            if store.data.ok, store.data.collapsed, let quota = store.data.googlePro {
+                GoogleProQuotaView(quota: quota, compact: true)
             }
         }
         .padding(14)
@@ -649,12 +760,67 @@ final class WidgetWindow: NSWindow {
     }
 }
 
+func isGame(bundleID: String?, category: String?, path: String?, customGames: [String]) -> Bool {
+    if let bundleID, bundleID.caseInsensitiveCompare("com.blizzard.worldofwarcraft") == .orderedSame {
+        return true
+    }
+    if let category, category == "public.app-category.games" || category.hasSuffix("-games") {
+        return true
+    }
+    return [bundleID, path].compactMap { $0 }.contains { customGames.contains($0) }
+}
+
 // ---------- 窗口 ----------
 final class WidgetAppDelegate: NSObject, NSApplicationDelegate {
     var window: NSWindow!
     let store = DataStore()
     let positionKey = "AIQuotaWidgetFrame"
     static let cardWidth: CGFloat = 262
+    private let gameModeKey = "AIQuotaWidgetGameMode"
+    private let customGamesKey = "AIQuotaWidgetCustomGames"
+    private var gameModeItem: NSMenuItem?
+    private var hiddenForGame = false
+
+    private var gameMode: Bool {
+        UserDefaults.standard.object(forKey: gameModeKey) as? Bool ?? true
+    }
+
+    @objc private func frontmostAppChanged(_ notification: Notification? = nil) {
+        let app = NSWorkspace.shared.frontmostApplication
+        let bundle = app?.bundleURL.flatMap { Bundle(url: $0) }
+        let shouldHide = gameMode && isGame(
+            bundleID: app?.bundleIdentifier,
+            category: bundle?.object(forInfoDictionaryKey: "LSApplicationCategoryType") as? String,
+            path: app?.bundleURL?.standardizedFileURL.path,
+            customGames: UserDefaults.standard.stringArray(forKey: customGamesKey) ?? []
+        )
+        guard shouldHide != hiddenForGame else { return }
+        hiddenForGame = shouldHide
+        if shouldHide { window.orderOut(nil) }
+        else { window.orderFrontRegardless() }
+    }
+
+    @objc private func toggleGameMode() {
+        UserDefaults.standard.set(!gameMode, forKey: gameModeKey)
+        gameModeItem?.state = gameMode ? .on : .off
+        frontmostAppChanged()
+    }
+
+    @objc private func addGame() {
+        let panel = NSOpenPanel()
+        panel.title = "添加需要自动隐藏卡片的游戏"
+        panel.allowedContentTypes = [.applicationBundle]
+        panel.directoryURL = URL(fileURLWithPath: "/Applications", isDirectory: true)
+        NSApp.activate(ignoringOtherApps: true)
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        let identity = Bundle(url: url)?.bundleIdentifier ?? url.standardizedFileURL.path
+        var games = UserDefaults.standard.stringArray(forKey: customGamesKey) ?? []
+        if !games.contains(identity) {
+            games.append(identity)
+            UserDefaults.standard.set(games, forKey: customGamesKey)
+        }
+        frontmostAppChanged()
+    }
 
     // 窗口高度 = SwiftUI 内容自适应（NSHostingView 内建约束自动贴合；此方法作为兜底，上边缘锚定）
     func setHeight(_ h: CGFloat, animated: Bool) {
@@ -720,14 +886,25 @@ final class WidgetAppDelegate: NSObject, NSApplicationDelegate {
         let web = NSMenuItem(title: "打开看板网页", action: #selector(openWeb), keyEquivalent: "w"); web.target = self
         let refresh = NSMenuItem(title: "立即刷新", action: #selector(refreshNow), keyEquivalent: "r"); refresh.target = self
         let quit = NSMenuItem(title: "退出", action: #selector(quit), keyEquivalent: "q"); quit.target = self
-        for i in [top, collapse, web, refresh, quit] { menu.addItem(i) }
+        let gameMode = NSMenuItem(title: "游戏模式", action: #selector(toggleGameMode), keyEquivalent: "")
+        gameMode.target = self
+        gameMode.state = self.gameMode ? .on : .off
+        gameModeItem = gameMode
+        let addGame = NSMenuItem(title: "添加游戏…", action: #selector(addGame), keyEquivalent: "")
+        addGame.target = self
+        for i in [top, collapse, gameMode, addGame, web, refresh, quit] { menu.addItem(i) }
         window.menu = menu
 
         NotificationCenter.default.addObserver(forName: NSWindow.didMoveNotification, object: window, queue: .main) { [weak self] _ in
             guard let self = self, let f = self.window?.frame.origin else { return }
             UserDefaults.standard.set("\(f.x),\(f.y)", forKey: self.positionKey)
         }
-        window.makeKeyAndOrderFront(nil)
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self, selector: #selector(frontmostAppChanged(_:)),
+            name: NSWorkspace.didActivateApplicationNotification, object: nil
+        )
+        frontmostAppChanged()
+        if !hiddenForGame { window.orderFrontRegardless() }
 
         // 调试出图：AI_QUOTA_WIDGET_DUMP=<png路径> 时，等首帧数据就绪后把窗口内容缓存成 PNG 再退出
         // （本机无屏幕录制权限，用视图自绘截图做视觉验证；host 已在 makeKeyAndOrderFront 挂好）

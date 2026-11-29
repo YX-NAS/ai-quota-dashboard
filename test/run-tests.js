@@ -47,6 +47,16 @@ t('只统计 SQLite 会话和生成记录，区分缺失与部分读取失败', 
   assert.equal(collect(root).usage, null);
 });
 
+t('Antigravity 读取带缓存的 Gemini Token 和原始输出总数', () => {
+  const { generationUsage } = require('../server/collectors/antigravity');
+  const bytes = (tag, values) => [tag, values.length, ...values];
+  const step = Uint8Array.from([...bytes(10, [8, 100]), ...bytes(74, [16, 20, 24, 7, 40, 50, 72, 3])]);
+  const gen = Uint8Array.from(bytes(10, [154, 1, 13, ...Buffer.from('gemini-4-neon')]));
+  assert.deepStrictEqual(generationUsage(step, gen), {
+    day: '1970-01-01', model: 'gemini-4-neon', inputTokens: 70, outputTokens: 7, cacheReadTokens: 50,
+  });
+});
+
 console.log('== pricing ==');
 t('Codex 已带 costUsd 直接采信并按 7.2 折算', () => {
   const r = pricer.price({ model: 'gpt-x', inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, costUsd: 1 });
@@ -59,6 +69,13 @@ t('glm-5.3 无 costUsd 走单价表：等价成本', () => {
   const r = pricer.price({ model: 'glm-5.3', inputTokens: 1e6, outputTokens: 5e5, cacheReadTokens: 2e5, costUsd: null });
   assert.equal(r.equivalent, true);
   assert.ok(Math.abs(r.cny - 20.8) < 1e-6, `got ${r.cny}`);
+});
+t('火山方舟 GLM-5.3-Flash 带日期 ID 按输入、缓存命中和输出单价估算', () => {
+  const result = pricer.price({
+    model: 'glm-5-3-flash-260828', inputTokens: 1e6, cacheReadTokens: 5e5, outputTokens: 1e6,
+  });
+  assert.ok(Math.abs(result.cny - 3.315) < 1e-9);
+  assert.equal(result.equivalent, true);
 });
 t('缓存命中数超过输入时封顶为输入', () => {
   const r = pricer.price({ model: 'glm-5.3', inputTokens: 1e4, outputTokens: 0, cacheReadTokens: 9e4, costUsd: null });
@@ -3374,7 +3391,13 @@ console.log('== 集成：mcp.js report 冒烟（子进程 + 独立配置目录�
     assert.match(get('planValueCards').innerHTML, /暂无法计算/);
     assert.match(get('quotaCards').innerHTML, /\$19\.99\/月/);
     assert.match(get('quotaCards').innerHTML, /2 个会话 · 7 条生成记录/);
-    assert.match(get('quotaCards').innerHTML, /账户实时余量暂不可用/);
+    assert.match(get('quotaCards').innerHTML, /Gemini Models/);
+    assert.match(get('quotaCards').innerHTML, /Claude and GPT Models/);
+    assert.match(get('quotaCards').innerHTML, /不可用/);
+    snapshot.plans.antigravityQuota = { geminiFiveHour: 80, claudeGptWeekly: 42, sampledAt: Date.now() };
+    renderQuotaCards();
+    assert.match(get('quotaCards').innerHTML, /剩 80%/);
+    assert.match(get('quotaCards').innerHTML, /剩 42%/);
     assert.doesNotMatch(get('quotaCards').innerHTML, /<span class="tag">实时<\/span>/);
 
     snapshot.plans.subscriptions = [{ name: 'Google AI Pro', payCnyPerMonth: 130 }];

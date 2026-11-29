@@ -72,7 +72,7 @@ async function buildSnapshot() {
   const [cs, csMs] = clock(() => codexSessions.collect());
   const [dh, dhMs] = clock(() => deepseekHarness.collect());
   const readonly = isReadonly();
-  const [ag, agMs] = readonly ? [null, 0] : clock(() => antigravity.collect());
+  const [ag, agMs] = readonly ? [null, 0] : clock(() => antigravity.collect(undefined, pricer));
   const round1 = n => Math.round(n * 10) / 10;
   // Codex 双源切换点：cc-switch（2026-10-15 起停更）与 ~/.codex/sessions 的重叠期只认前者，
   // 会话行仅取 cc-switch 末条之后 —— 防止两源对同一请求双计；cc-switch 恢复记录时自动跟随。

@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.8.5] - 2026-11-30
+
+- Mac 桌面卡片显示 Google AI Pro 月费和采样时间，Gemini Models 与 Claude and GPT Models 分别使用和 ChatGPT、MiniMax 一致的 5 小时及周额度条。
+- Mac 桌面卡片新增游戏模式，默认在魔兽世界或已识别的游戏切到前台时隐藏，切出游戏后恢复。支持从右键菜单添加其他游戏。
+- 网页看板支持录入 Google AI Pro 官方额度快照，并按本地可读取的 Antigravity Token 估算模型费用。
+- 补充官网模型单价及火山方舟 GLM-5.3 Flash 的带日期模型 ID。
+
 ## [1.8.4] - 2026-11-26
 
 - 新增 Antigravity IDE 卡片，只读统计共享会话库中的会话数和生成记录数，提供官方模型与套餐可用性。

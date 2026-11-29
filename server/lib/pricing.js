@@ -7,9 +7,13 @@ const DEFAULT_PRICING = {
   // cacheWrite（缓存写入价）不预填——缺省按输入价计 cache_creation（诚实口径），可被 priceOverrides 覆盖
   // 2026-10-23 按官方定价页更新：GLM 不变、新增 FlashX；MiniMax M3 永久 5 折（4.2/16.8→2.1/8.4）、
   // 新增 M3.1-Flash；DeepSeek 改分时计价（取空闲/高峰均值折算，高峰为工作日 9-12 / 14-18 点）
+  // Google AI Studio 标准美元价按 7.2 折为人民币，见 config/prices.source.json。
+  'gemini-4-neon': { in: 21.6, out: 108, cacheRead: 1.08 },
+  'gemini-4-hydrogen': { in: 10.8, out: 54, cacheRead: 0.54 },
   'glm-5.3':        { in: 8,   out: 28,  cacheRead: 2 },
   'glm-5.2':        { in: 8,   out: 28,  cacheRead: 2 },
   'glm-5.3-flash':  { in: 0.8, out: 2.8, cacheRead: 0.23 },
+  'glm-5-3-flash-260828': { in: 0.8, out: 2.8, cacheRead: 0.23 }, // 火山方舟模型 ID
   'GLM-5.3-Flash':  { in: 0.8, out: 2.8, cacheRead: 0.23 }, // ZCode 同款
   'GLM-5.3-FlashX': { in: 2,   out: 7,   cacheRead: 0.57 },
   'GLM-5.3':        { in: 8,   out: 28,  cacheRead: 2 },
