@@ -208,7 +208,7 @@ h1 { font-size: 19px; font-weight: 650; letter-spacing: .2px; color: var(--text)
 .card:hover { border-color: var(--border-strong); }
 /* 可拖拽卡片的 hover 抬升 = 「可抓取」的交互暗示；非拖拽卡只走描边反馈，不假装可点 */
 .card[data-key]:hover { transform: translateY(-2px); box-shadow: 0 8px 22px var(--shadow-lift); }
-.card h3 { font-size: 14px; font-weight: 650; display: flex; align-items: center; gap: 8px; letter-spacing: .2px; }
+.card h3 { flex-wrap: wrap; overflow-wrap: anywhere; font-size: 14px; font-weight: 650; display: flex; align-items: center; gap: 8px; letter-spacing: .2px; }
 .tool-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
 .card .tag {
   font-size: 11px; padding: 1px 8px; border-radius: 999px; font-weight: 500;
@@ -286,7 +286,7 @@ body.dragging-any { user-select: none; -webkit-user-select: none; cursor: grabbi
 .billing-balance .bal-na { font-size: 15px; font-weight: 500; color: var(--muted); }
 .billing-sub { font-size: 12px; color: var(--muted); margin-top: 3px; }
 /* Key 健康徽标（provider_config 自身 key 探活） */
-.keychip { font-size: 11px; padding: 1px 7px; border-radius: 999px; font-weight: 500; border: 1px solid var(--border); white-space: nowrap; }
+.keychip { max-width:100%; overflow:hidden; text-overflow:ellipsis; font-size: 11px; padding: 1px 7px; border-radius: 999px; font-weight: 500; border: 1px solid var(--border); white-space: nowrap; }
 .keychip.ok { color: var(--green); border-color: rgba(70, 209, 140, .35); background: rgba(70, 209, 140, .1); }
 .keychip.bad { color: var(--red); border-color: rgba(244, 120, 129, .4); background: rgba(244, 120, 129, .1); }
 .keychip.mut { color: var(--muted); }
@@ -335,7 +335,9 @@ body.dragging-any { user-select: none; -webkit-user-select: none; cursor: grabbi
 .rank-toggle:hover { border-color: var(--accent); background: var(--accent-dim); }
 /* 窄视口（卡片内容宽 < 420px 时 minmax 塌成单列）：恢复第 2 行分隔线（-n+2 去边框按双列首行设计） */
 @media (max-width: 500px) {
-  .rank-list { grid-template-columns: 1fr; }
+  .rank-list { grid-template-columns: minmax(0,1fr); }
+  .rank-line1 { flex-wrap:wrap; gap:4px 10px; }
+  .rank-meta { order:3; width:100%; overflow-wrap:anywhere; }
   .rank-row:nth-child(2) { border-top: 1px solid var(--border); }
 }
 
@@ -720,3 +722,50 @@ body.anim-once #cards .card:nth-child(5) { animation-delay: .26s; }
 .h-table .h-src { color: var(--muted); font-size: 11px; margin-top: 1px; }
 .h-table .h-err { color: var(--red); font-size: 11.5px; word-break: break-word; }
 .h-tip { padding: 10px 16px 14px; color: var(--muted); font-size: 11.5px; }
+
+/* 套餐状态和快捷导航 */
+.jump { display:flex; flex-wrap:wrap; gap:4px 18px; margin:8px 0 12px; }
+.jump a { padding:6px 0; color:var(--text-2); font-size:13px; text-decoration:none; }
+.jump a:hover, .jump a:focus-visible { color:var(--accent); text-decoration:underline; }
+section[id], #cards { scroll-margin-top:88px; }
+#planCount, h2 small, .plan-note { color:var(--muted); font-size:12px; font-weight:400; }
+#managePlans { margin-left:auto; }
+#planGrid { display:grid; gap:14px; grid-template-columns:repeat(auto-fit,minmax(min(100%,270px),1fr)); }
+.plan-panel { display:flex; flex-direction:column; padding:16px 18px; border-radius:var(--radius); border:1px solid var(--border-strong); background:var(--surface); }
+.plan-panel header, .plan-panel footer, .plan-window div { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:4px 10px; }
+.plan-panel h3 { font-size:16px; margin:0; }
+.plan-panel header span { color:var(--amber); font-size:12px; }
+.plan-panel header span::before { content:""; display:inline-block; width:6px; height:6px; border-radius:50%; background:currentColor; margin-right:6px; vertical-align:2px; }
+.plan-panel[data-state=live] header span { color:var(--green); }
+.plan-panel:is([data-state=changed],[data-state=error],[data-state=mismatch],[data-state=duplicate]) header span { color:var(--red); }
+.plan-body { margin:12px 0; color:var(--text-2); font-size:13px; flex:1; }
+.plan-body p { margin:4px 0 10px; }
+.plan-body summary { cursor:pointer; color:var(--accent); }
+.plan-body code { overflow-wrap:anywhere; user-select:all; }
+.plan-window + .plan-window { margin-top:8px; }
+.plan-window strong { color:var(--text); font-weight:600; }
+.plan-window meter { display:block; appearance:none; width:100%; height:6px; margin:6px 0 3px; border:0; background:var(--surface-3); border-radius:6px; }
+.plan-window meter::-webkit-meter-bar { background:var(--surface-3); border:0; height:6px; }
+.plan-window meter::-webkit-meter-optimum-value { background:var(--accent); border-radius:6px; }
+.plan-window meter::-moz-meter-bar { background:var(--accent); }
+.plan-panel small, .plan-panel footer { font-size:12px; color:var(--muted); }
+.plan-panel footer { margin-top:auto; padding-top:10px; border-top:1px solid var(--border); }
+.plan-note { margin-top:8px; }
+#planDialog label { display:flex; align-items:center; gap:10px; padding:10px 0; cursor:pointer; }
+#planDialog input { accent-color:var(--accent); width:16px; height:16px; }
+#planDialog label:last-of-type { border-top:1px solid var(--border-strong); }
+#planDialog p { font-size:13px; color:var(--text-2); margin-bottom:8px; }
+#planDialog footer { display:flex; gap:10px; margin-top:18px; justify-content:flex-end; }
+#planDialog button[type=submit] { background:var(--accent); color:var(--bg); }
+@media (min-width:768px) and (max-width:899px) {
+  #planGrid:has(> article:nth-child(3):last-child) { grid-template-columns:repeat(3,1fr); }
+  .plan-panel { padding:12px; }
+}
+@media (max-width:680px) {
+  section[id], #cards { scroll-margin-top:152px; }
+  .jump { flex-wrap:nowrap; overflow:auto; white-space:nowrap; }
+  #planGrid { grid-template-columns:1fr; }
+  .seg { flex-wrap:wrap; margin-left:0; }
+  .seg button { padding:6px 8px; }
+  .notify-panel { position:fixed; top:112px; width:calc(100vw - 32px); left:16px; right:auto; }
+}

@@ -6,7 +6,9 @@
 const plansStore = require('./plans');
 const fs = require('node:fs'); // 云端 VPN 归档回退读 vpn-state.json / 额度展示快照 quota-snapshot.json
 const path = require('node:path');
-const { makePricer } = require('./pricing');
+const os = require('node:os');
+const { tier, synced } = require('./subscription-monitor');
+const { makePricer, vendorOf } = require('./pricing');
 const { aggregate, vendorAggregate, apiAggregate, modelAggregate, projectAggregate, compareYesterday, bjDate } = require('./store');
 const { monthForecast, dayForecast } = require('./forecast');
 const history = require('./history');
@@ -27,19 +29,38 @@ const vpnQuota = require('../collectors/vpn-quota');
 // 云端只读展示端（见 docs/DEPLOY.md）。每次构建时读 env（而非 require 时固化），
 // 集成测试才能在同一进程里模拟「主端/展示端」两种角色。
 const isReadonly = () => process.env.AI_QUOTA_HISTORY === 'readonly';
-const QUOTA_SNAPSHOT_KEYS = ['chatgptQuota', 'minimaxQuota', 'zhipuQuota'];
+const QUOTA_SNAPSHOT_KEYS = ['chatgptQuota', 'plusQuota', 'minimaxQuota', 'zhipuQuota'];
 // 与 web/js/render-cards.js TOOLS 的 key 对齐（月度预估按工具给）
 const FORECAST_TOOLS = ['zcode', 'codex', 'claudeDesktop', 'claudeCode', 'workbuddy', 'dsh'];
 // 云端数据陈旧判定（纯函数，导出供测试）：唯一依据是主端「最后一轮 pack+rsync 全部成功送达」
 // 的 sync-marker 时间戳（失败轮不刷新）——主端脚本挂没挂、网络断没断都诚实反映在 age 上。
-// 阈值 12h：同步周期 10 分钟，但要容忍笔记本整夜合盖（8~10h 无同步属正常），醒来下一轮即恢复，
-// 低于 24h 又能做到"用户白天打开就看到提醒"。无 marker（旧版 pack）返回 null：不猜、不吵。
-const STALE_AFTER_HOURS = 12;
+// 每 10 分钟同步一次，超过 30 分钟未送达时标记云端数据已陈旧。
+const STALE_AFTER_HOURS = 0.5;
 function calcSyncStale(markerJson, now = Date.now()) {
   const syncedAt = markerJson && Number(markerJson.syncedAt);
   if (!Number.isFinite(syncedAt) || syncedAt > now) return null;
   const ageHours = (now - syncedAt) / 3600e3;
   return { syncedAt, ageHours: Math.round(ageHours * 10) / 10, active: ageHours > STALE_AFTER_HOURS };
+}
+
+function archivedModelUsage(daily, today) {
+  const models = new Map();
+  const fields = ['requests', 'inputTokens', 'outputTokens', 'costCny', 'equivalentCny', 'noPriceRequests'];
+  const newBucket = () => Object.fromEntries(fields.map(field => [field, 0]));
+  for (const [date, day] of Object.entries(daily)) {
+    if (date.slice(0, 7) !== today.slice(0, 7) || date > today) continue;
+    for (const tool of Object.values(day)) {
+      for (const [model, usage] of Object.entries(tool.models || {})) {
+        if (!models.has(model)) models.set(model, { vendor: vendorOf(model), today: newBucket(), month: newBucket() });
+        const totals = models.get(model);
+        for (const bucket of date === today ? [totals.today, totals.month] : [totals.month]) {
+          for (const field of fields) bucket[field] += usage[field] || 0;
+          if (usage.noPrice) bucket.noPriceRequests += usage.requests || 0;
+        }
+      }
+    }
+  }
+  return Object.fromEntries(models);
 }
 // 云端额度回退（纯函数，导出供测试）：展示端密钥不落云 → 实时额度采集必失败；
 // 用主端 cloud-sync 推来的 quota-snapshot.json（deploy-pack 已剥 raw 的百分比/倒计时数据）顶位渲染。
@@ -48,12 +69,20 @@ function calcSyncStale(markerJson, now = Date.now()) {
 const QUOTA_SNAPSHOT_FRESH_MS = 30 * 60e3;
 function applyQuotaSnapshotFallback(quotaData, snapshotJson, now = Date.now()) {
   if (!snapshotJson || !Number.isFinite(snapshotJson.generatedAt)) return quotaData;
-  if (now - snapshotJson.generatedAt > QUOTA_SNAPSHOT_FRESH_MS) return quotaData;
+  if (snapshotJson.generatedAt > now || now - snapshotJson.generatedAt > QUOTA_SNAPSHOT_FRESH_MS) return quotaData;
   for (const key of QUOTA_SNAPSHOT_KEYS) {
     const cur = quotaData[key];
     if (cur && cur.available) continue;
     const q = snapshotJson[key];
-    if (q && q.available) quotaData[key] = Object.assign({}, q, { archived: true, archivedAt: snapshotJson.generatedAt });
+    if (!q?.available || now - q.fetchedAt > QUOTA_SNAPSHOT_FRESH_MS) continue;
+    const archived = { ...q, archived: true, archivedAt: snapshotJson.generatedAt };
+    for (const name of ['fiveHour', 'weekly']) {
+      const w = archived[name];
+      if (!w) continue;
+      const end = Number.isFinite(w.resetAt) ? w.resetAt : q.fetchedAt + w.resetMsLeft;
+      if (Number.isFinite(end)) archived[name] = end > now ? { ...w, resetMsLeft: end - now } : null;
+    }
+    quotaData[key] = archived;
   }
   return quotaData;
 }
@@ -69,7 +98,10 @@ async function buildSnapshot() {
   const [cc, ccMs] = clock(() => ccswitch.collect());
   const [wb, wbMs] = clock(() => workbuddy.collect());
   const [clc, clcMs] = clock(() => claudecode.collect());
-  const [cs, csMs] = clock(() => codexSessions.collect());
+  const tracked = plans.trackedPlans;
+  const enabled = id => !Array.isArray(tracked) || tracked.includes(id);
+  const plusHome = plans.separatePlus && !isReadonly() ? path.join(os.homedir(), '.codex-plus') : null;
+  const [cs, csMs] = clock(() => codexSessions.collect(undefined, undefined, undefined, plusHome));
   const [dh, dhMs] = clock(() => deepseekHarness.collect());
   const readonly = isReadonly();
   const [ag, agMs] = readonly ? [null, 0] : clock(() => antigravity.collect(undefined, pricer));
@@ -162,12 +194,13 @@ async function buildSnapshot() {
     }
   };
   const QUOTA_SOURCES = [
-    ['chatgptQuota', chatgptQuota],
-    ['minimaxQuota', minimaxQuota],
-    ['zhipuQuota', zhipuQuota],
-    ['apiBilling', apiBilling],
+    ['chatgptQuota', { collect: () => chatgptQuota.collect(cs.latestPlan) }, enabled('pro') || (!plusHome && enabled('plus'))],
+    ['plusQuota', { collect: () => chatgptQuota.collect(cs.secondaryPlan, plusHome) }, !!plusHome && enabled('plus')],
+    ['minimaxQuota', minimaxQuota, enabled('minimax')],
+    ['zhipuQuota', zhipuQuota, enabled('zhipu')],
+    ['apiBilling', { collect: () => apiBilling.collect(tracked) }],
     ['vpnQuota', vpnQuota],
-  ];
+  ].filter(([, , active]) => active !== false);
   const quotaData = {};
   const quotaResults = await Promise.all(QUOTA_SOURCES.map(([, mod]) => collectQuota(mod.collect())));
   quotaResults.forEach(([err, data], i) => {
@@ -183,6 +216,9 @@ async function buildSnapshot() {
     try {
       qsJson = JSON.parse(fs.readFileSync(path.join(plansStore.CONFIG_DIR, 'quota-snapshot.json'), 'utf8'));
       applyQuotaSnapshotFallback(quotaData, qsJson);
+      if (!enabled('plus')) delete quotaData.plusQuota;
+      if (!enabled('minimax')) delete quotaData.minimaxQuota;
+      if (!enabled('zhipu')) delete quotaData.zhipuQuota;
     } catch { /* 无同步文件：保持采集器原降级 */ }
   }
 
@@ -310,18 +346,37 @@ async function buildSnapshot() {
     },
   };
 
+  const view = chatgptQuota.applyPlan(plansStore.maskQuotaKeys(plans), quotaData.chatgptQuota);
+  if (Array.isArray(tracked)) {
+    const current = tier(quotaData.chatgptQuota);
+    if (current && !enabled(current)) quotaData.chatgptQuota = null;
+    if (!current || !enabled(current) || (plusHome && current !== 'pro')) {
+      const codex = view.plans.codex;
+      if (codex) {
+        codex.usdPerMonth = codex.payCnyPerMonth = codex.cnyPerMonth = null;
+        if (current && !enabled(current)) codex.plan = '此账号已停止监控';
+      }
+    }
+    if (!enabled('minimax') && /minimax/i.test(view.plans.workbuddy?.plan)) {
+      Object.assign(view.plans.workbuddy, { plan: 'MiniMax 已停止监控', usdPerMonth: null, payCnyPerMonth: null, cnyPerMonth: null });
+    }
+  }
   return {
     builtAt: Date.now(),
+    ...(readonly && Array.isArray(tracked) ? {
+      subscriptionStatus: synced(tracked, qsJson, QUOTA_SNAPSHOT_FRESH_MS),
+    } : {}),
     readonly, // 前端据此说明「只读展示端，本机采集器不在此运行」
     // 快照对外脱敏：quotaKeys 机密字段（accessToken 等）只出掩码形态，其余配置原样
-    plans: plansStore.maskQuotaKeys(plans),
+    plans: view,
     agg,
     cmp,
     vendors,
     apiUsage,
-    modelUsage,
+    modelUsage: readonly ? archivedModelUsage(agg.daily, todayK) : modelUsage,
     projectUsage,
     chatgptQuota: quotaData.chatgptQuota,
+    plusQuota: quotaData.plusQuota,
     minimaxQuota: quotaData.minimaxQuota,
     zhipuQuota: quotaData.zhipuQuota,
     apiBilling: quotaData.apiBilling,

@@ -99,8 +99,15 @@ t('priceOverrides 覆盖 cacheWrite 生效', () => {
   const r = pr.price({ model: 'glm-5.3', inputTokens: 1e6, outputTokens: 0, reasoningTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 1e6, costUsd: null });
   assert.ok(Math.abs(r.cny - 24) < 1e-6, `got ${r.cny}`);
 });
-t('DEFAULT_PRICING 不预填任何 cacheWrite（缺省=按输入价）', () => {
-  for (const [m, p] of Object.entries(DEFAULT_PRICING)) assert.equal(p.cacheWrite, undefined, `${m} 不应预填 cacheWrite`);
+t('GPT-6.3 Astra 使用已核实的标准价，其他模型缺省缓存写入按输入价', () => {
+  assert.deepEqual(DEFAULT_PRICING['gpt-6.3-astra'], { in: 57.6, out: 288, cacheRead: 2.88, cacheWrite: 72 });
+  assert.equal(DEFAULT_PRICING['glm-5.3'].cacheWrite, undefined);
+  const standard = makePricer({}).price({
+    model: 'gpt-6.3-astra', inputTokens: 200_000, cacheReadTokens: 150_000,
+    cacheCreationTokens: 5_000, outputTokens: 1_000, costUsd: null,
+  });
+  assert.ok(Math.abs(standard.cny - 3.96) < 1e-10);
+  assert.equal(standard.usd, null);
 });
 
 console.log('== vendorOf：模型 → 服务商 ==');
@@ -1039,6 +1046,177 @@ t('maskQuotaKeys 后序列化不含 JWT 明文，非机密字段原样保留', (
 
 console.log('== plans.json 原子写 / 缓存失效 / 坏文件恢复 ==');
 const plansStore = require('../server/lib/plans');
+const { identifyPlan, applyPlan } = require('../server/collectors/chatgpt-quota');
+const monitor = require('../server/lib/subscription-monitor');
+const testTime = Date.parse('2026-11-01T12:00:00Z');
+const quotaFixture = (plan, accountRef, used = 20) => ({
+  ...identifyPlan(plan), accountRef, available: true, fetchedAt: testTime,
+  weekly: { resetAt: testTime + 3600e3, usedPercent: used },
+});
+const dualPlans = { trackedPlans: ['pro', 'plus', 'minimax'], separatePlus: true };
+
+t('套餐：双目录按登录区分，重复登录和套餐不匹配不显示他人额度', () => {
+  const pro = quotaFixture('prolite', 'A'), plus = quotaFixture('plus', 'B');
+  const snap = { chatgptQuota: pro, plusQuota: plus, minimaxQuota: { notConfigured: true } };
+  const good = monitor.check(snap, dualPlans, {}, testTime);
+  assert.deepEqual(good.items.map(i => i.status), ['live', 'live', 'unlinked']);
+  assert.equal(good.events.length, 1);
+  assert.ok(!JSON.stringify(good.items).includes('accountRef'));
+  const dup = monitor.check({ ...snap, plusQuota: pro }, dualPlans, good.state, testTime);
+  assert.equal(dup.items[1].status, 'duplicate');
+  assert.equal(dup.items[1].windows.length, 0);
+  const wrong = monitor.check({ ...snap, plusQuota: quotaFixture('plus', 'C') }, dualPlans, good.state, testTime);
+  assert.equal(wrong.items[1].status, 'mismatch');
+  assert.equal(wrong.items[1].windows.length, 0);
+});
+t('套餐：共用目录切换保留记录，同一账号降级才报变更，过期窗口不回填', () => {
+  const cfg = { trackedPlans: ['plus', 'pro'] };
+  const run = (q, prev, now = testTime) => monitor.check({ chatgptQuota: q }, cfg, prev?.state, now);
+  const a = run(quotaFixture('plus', 'A'));
+  const b = run(quotaFixture('pro', 'B'), a);
+  assert.deepEqual(b.items.map(i => i.status), ['previous', 'live']);
+  assert.equal(b.events.length, 0);
+  assert.equal(b.items[0].windows.length, 1);
+  assert.equal(run(quotaFixture('pro', 'B'), b, testTime + 3600e3).items[0].windows.length, 0);
+  const change = run(quotaFixture('free', 'A'), b);
+  assert.equal(change.items[0].status, 'changed');
+  assert.equal(change.items[0].windows.length, 0);
+  assert.equal(change.events.length, 1);
+  assert.equal(run(quotaFixture('free', 'A'), change).events.length, 0);
+  assert.deepEqual(monitor.check({}, { trackedPlans: [] }, b.state).items, []);
+});
+t('套餐：采样不算实时，连续三次才报警，恢复后可再次报警', () => {
+  const cfg = { trackedPlans: ['pro'], separatePlus: true };
+  const q = quotaFixture('pro', 'A');
+  const run = (chatgptQuota, prev) => monitor.check({ chatgptQuota }, cfg, prev?.state, testTime);
+  let result = run({ ...q, archived: true });
+  assert.equal(result.items[0].status, 'sample');
+  result = run(null, result);
+  assert.equal(result.events.length, 0);
+  result = run(null, result);
+  assert.equal(result.events.length, 1);
+  result = run(null, result);
+  assert.equal(result.events.length, 0);
+  assert.equal(run(q, result).items[0].status, 'live');
+});
+t('套餐：停用只更改选择，站内告警按窗口去重，API 过期提醒不依赖外部推送', () => {
+  const cfg = plansStore.applyPlansUpdate({ separatePlus: true, subscriptions: [{ name: 'Keep' }] }, { trackedPlans: ['pro', 'pro'] });
+  assert.deepEqual(cfg.trackedPlans, ['pro']);
+  assert.equal(cfg.subscriptions[0].name, 'Keep');
+  const events = [];
+  const run = q => monitor.update({ chatgptQuota: q }, cfg, { add: e => events.push(e) }, { daysLeft: -1, expires: '2026-10-30' }, testTime);
+  run(quotaFixture('pro', 'A', 90));
+  run(null);
+  run(quotaFixture('pro', 'A', 95));
+  assert.equal(events.length, 2);
+  assert.ok(events.some(e => e.title.includes('账期已结束')));
+});
+t('套餐：MiniMax 解析真实 4 小时区间，缺失、过期、非法比例不报满额', () => {
+  const { normalizeRemains } = require('../server/collectors/minimax-quota');
+  const run = fields => normalizeRemains({ model_remains: [{ model_name: 'general', ...fields }] }, testTime);
+  const q = run({ start_time: testTime, end_time: testTime + 14400e3, current_interval_remaining_percent: 32 });
+  assert.equal(q.fiveHour.hours, 4);
+  assert.equal(q.fiveHour.usedPercent, 68);
+  assert.equal(q.weekly, null);
+  assert.equal(run({}).available, false);
+  assert.equal(run({ current_interval_remaining_percent: 101 }).available, false);
+  assert.equal(run({ current_interval_remaining_percent: 5, end_time: testTime - 1 }).available, false);
+});
+t('套餐：云端只展示脱敏采样，过期即撤下读数', () => {
+  const { extractQuotaSnapshot } = require('../scripts/deploy-pack');
+  const plusQuota = quotaFixture('plus', 'test-ref');
+  const subscriptionStatus = monitor.check({ plusQuota }, dualPlans, {}, testTime).items;
+  const packed = extractQuotaSnapshot({ subscriptionStatus, plusQuota, proApiCredit: {} }, testTime);
+  assert.doesNotMatch(JSON.stringify(packed), /test-ref|accountRef|proApiCredit/);
+  assert.equal(monitor.synced(['plus'], packed, 1000, testTime)[0].status, 'sample');
+  assert.equal(monitor.synced(['plus'], packed, 1000, testTime + 1001)[0].windows.length, 0);
+});
+t('套餐：跨目录同一会话只计一次，独立会话保留两份套餐来源', () => {
+  const { collect } = require('../server/collectors/codex-sessions');
+  const main = path.join(TMP_DIR, 'main-home', 'sessions'), second = path.join(TMP_DIR, 'plus-home');
+  const plus = path.join(second, 'archived_sessions');
+  for (const dir of [main, plus]) fs.mkdirSync(dir, { recursive: true });
+  const write = (dir, id, plan) => fs.writeFileSync(path.join(dir, 'rollout-2026-11-01T09-00-00-' + id + '.jsonl'),
+    JSON.stringify({ timestamp: '2026-11-01T12:00:00Z', payload: { type: 'token_count', rate_limits: { plan_type: plan },
+      info: { last_token_usage: { input_tokens: 2, output_tokens: 1 } } } }));
+  write(main, 'a', 'pro');
+  write(plus, 'a', 'pro');
+  write(plus, 'b', 'plus');
+  const both = collect(main, 0, null, second);
+  assert.equal(both.rows.length, 2);
+  assert.equal(both.latestPlan.type, 'pro');
+  assert.equal(both.secondaryPlan.type, 'plus');
+});
+t('ChatGPT：启动快照不固定账号，手填设置保留', () => {
+  const load = note => {
+    const chatgpt = { note, accessToken: 'fixture' };
+    fs.writeFileSync(plansStore.PLANS_FILE, JSON.stringify({ quotaKeys: { chatgpt } }));
+    fs.utimesSync(plansStore.PLANS_FILE, 1, note ? 1 : 2);
+    return plansStore.load().quotaKeys.chatgpt.accessToken;
+  };
+  assert.equal(load('auth.json 快照；旧版自动写入'), '');
+  assert.equal(load(''), 'fixture');
+});
+t('ChatGPT：实时优先，切号后拒绝旧会话，独立手填账号不回退本机', () => {
+  const session = { ts: 200, type: 'prolite' };
+  assert.equal(identifyPlan(' PLUS ', session, 100, 300).provider, 'ChatGPT Plus');
+  assert.equal(identifyPlan('pro', null).provider, 'ChatGPT Pro');
+  assert.deepEqual(identifyPlan(null, session, 100, 300), {
+    provider: 'ChatGPT Pro', planSource: 'session', planType: 'prolite',
+  });
+  for (const login of [null, 250]) assert.equal(identifyPlan(null, session, login, 300).provider, 'ChatGPT');
+  assert.equal(identifyPlan({}, session, 100, 86400_300).planType, null);
+  assert.equal(identifyPlan('team').provider, 'ChatGPT TEAM');
+});
+t('ChatGPT：单周窗口按时长归类，会话采样过期或重置后不再展示', () => {
+  const { quotaWindows, sessionQuota } = require('../server/collectors/chatgpt-quota');
+  const now = 1800000000000;
+  const live = quotaWindows([{ limit_window_seconds: 604800, used_percent: 42 }], false, now);
+  assert.equal(live.fiveHour, null);
+  assert.equal(live.weekly.remainingPercent, 58);
+  const old = quotaWindows([{ used_percent: 11 }, { used_percent: 12 }], false, now);
+  assert.equal(old.fiveHour.usedPercent, 11);
+  assert.equal(old.weekly.usedPercent, 12);
+  const session = { type: 'prolite', ts: now, windows: [
+    { window_minutes: 10080, used_percent: 42, resets_at: now / 1000 + 60 },
+  ] };
+  const plan = identifyPlan(null, session, now - 1, now);
+  const q = sessionQuota(plan, session, now);
+  assert.ok(q.archived && q.available);
+  assert.equal(q.weekly.resetMsLeft, 60000);
+  assert.equal(q.fiveHour, null);
+  assert.equal(sessionQuota(plan, session, now + 60000), null);
+  assert.equal(sessionQuota(plan, { ...session, ts: now - 16 * 60_000 }, now), null);
+  assert.equal(sessionQuota(identifyPlan(null, session, now + 1, now), session, now), null);
+});
+t('ChatGPT：按当前档位选择月费，切回 Plus 保留原配置', () => {
+  assert.deepEqual(applyPlan({ plans: {} }, identifyPlan('pro')), { plans: {} });
+  const saved = {
+    plans: { codex: { plan: 'ChatGPT Plus 土耳其区', usdPerMonth: 19.9 } },
+    subscriptions: [{ name: 'ChatGPT Plus（土区）· Codex', usdPerMonth: 19.9 }, { name: 'MiniMax' }],
+  };
+  const view = type => applyPlan(plansStore.maskQuotaKeys(saved), identifyPlan(type));
+  assert.equal(view('prolite').plans.codex.plan, 'ChatGPT Pro');
+  assert.equal(view('pro').plans.codex.usdPerMonth, null);
+  assert.equal(view(null).plans.codex.usdPerMonth, null);
+  assert.deepEqual(view('pro').subscriptions, [{ name: 'MiniMax' }]);
+  saved.subscriptions.push({ name: 'ChatGPT Pro', payCnyPerMonth: 123 });
+  assert.equal(view('pro').plans.codex.payCnyPerMonth, 123);
+  assert.equal(view('plus').plans.codex.usdPerMonth, 19.9);
+  assert.equal(saved.subscriptions.length, 3);
+});
+t('Codex：跨文件读取最新套餐，无用量的额度事件也能更新，缓存遵守下界', () => {
+  const dir = fs.mkdtempSync(path.join(TMP_DIR, 'plan-'));
+  const { collect } = require('../server/collectors/codex-sessions');
+  for (const [name, ts, plan_type] of [['a', 200, 'prolite'], ['b', 100, 'plus']]) {
+    fs.writeFileSync(path.join(dir, name + '.jsonl'), JSON.stringify({
+      timestamp: new Date(ts), payload: { type: 'token_count', rate_limits: { plan_type } },
+    }));
+  }
+  assert.deepEqual(collect(dir, 0).latestPlan, { ts: 200, type: 'prolite' });
+  assert.equal(collect(dir, 0).rows.length, 0);
+  assert.equal(collect(dir, 201).latestPlan, null);
+});
 t('save 原子写：0600 权限、无 .tmp 残留、内容完整', () => {
   plansStore.save({ usdCnyRate: 7.2, dailyGoal: { cny: 50 }, plans: {}, priceOverrides: {}, quotaKeys: {} });
   assert.ok(fs.existsSync(plansStore.PLANS_FILE));
@@ -2663,8 +2841,11 @@ t('预算节：工具 cnyPerMonth 配置时出现（月报直接比月额度）'
       JSON.stringify({ timestamp: '2026-11-01T12:00:00Z', type: 'turn_context', payload: { model: 'gpt-5.6-sol', cwd: '/Users/x/Github/Today' } }),
       JSON.stringify({ timestamp: '2026-11-01T12:01:00Z', type: 'event_msg', payload: { type: 'token_count', info: { last_token_usage: { input_tokens: 5, cached_input_tokens: 0, cache_write_input_tokens: 0, output_tokens: 6, reasoning_output_tokens: 0, total_tokens: 11 } } } }),
     ].join('\n'));
-    // 文件 2：文件名起始日早于下界 1 天以上 → 整文件跳过
-    fs.writeFileSync(path.join(sessDir, 'rollout-2026-10-01T00-00-00-bbbb.jsonl'), ' garbage\n');
+    // 文件 2：起始日与最后写入都早于下界 → 整文件跳过
+    const oldFile = path.join(sessDir, 'rollout-2026-10-01T00-00-00-bbbb.jsonl');
+    fs.writeFileSync(oldFile, ' garbage\n');
+    const oldDate = new Date('2026-10-02T00:00:00Z');
+    fs.utimesSync(oldFile, oldDate, oldDate);
     t('codex-sessions：增量行、模型跟随 turn_context、下界/坏行过滤、文件名预筛', () => {
       const r = codexSessions.collect(sessDir, AFTER);
       assert.equal(r.error, null);
@@ -2690,6 +2871,42 @@ t('预算节：工具 cnyPerMonth 配置时出现（月报直接比月额度）'
       const r2 = codexSessions.collect(sessDir, AFTER);
       assert.deepEqual(r2.rows, r1.rows);
       assert.equal(r2.error, null);
+    });
+    t('codex-sessions：老会话续写可采集，收紧和放宽时间窗口都按行过滤', () => {
+      const resumedAt = AFTER + 60_000;
+      const event = { timestamp: new Date(resumedAt).toISOString(), payload: { type: 'token_count',
+        info: { last_token_usage: { input_tokens: 12, output_tokens: 3 } } } };
+      fs.appendFileSync(oldFile, JSON.stringify(event) + '\n');
+      const scan = cutoff => codexSessions.collect(sessDir, cutoff).rows.some(r => r.ts === resumedAt);
+      assert.equal(scan(AFTER), true);
+      assert.equal(scan(resumedAt + 1), false);
+      assert.equal(scan(AFTER), true);
+    });
+    t('codex-sessions：归档和压缩日志可读，同一文件有明文和压缩版本时只计一次', () => {
+      const active = path.join(TMP_DIR, 'codex-compressed');
+      const archived = path.join(TMP_DIR, 'codex-archived');
+      fs.mkdirSync(active);
+      fs.mkdirSync(archived);
+      const name = 'rollout-2026-11-01T09-00-00-cccc.jsonl';
+      const plain = path.join(active, name);
+      const compressed = path.join(archived, name + '.zst');
+      const event = JSON.stringify({ timestamp: '2026-11-01T10:30:00Z', payload: { type: 'token_count',
+        info: { last_token_usage: { input_tokens: 120, output_tokens: 3 } } } });
+      const { zstdCompressSync } = require('node:zlib');
+      const zipped = zstdCompressSync ? zstdCompressSync(Buffer.from(event))
+        : require('node:child_process').spawnSync('zstd', ['-qc'], { input: event }).stdout;
+      fs.writeFileSync(compressed, zipped || Buffer.from('invalid zstd'));
+      const scan = () => codexSessions.collect(active, AFTER, archived);
+      if (zipped) {
+        assert.equal(scan().rows[0].inputTokens, 120);
+        assert.equal(scan().error, null);
+      } else {
+        assert.equal(scan().rows.length, 0);
+        assert.match(scan().error, /无法读取或解压/);
+      }
+      fs.writeFileSync(plain, event);
+      assert.equal(scan().rows.length, 1);
+      assert.equal(scan().error, null);
     });
   }
 
@@ -2780,6 +2997,29 @@ t('预算节：工具 cnyPerMonth 配置时出现（月报直接比月额度）'
       });
       assert.equal(r.skipped, 'no-missing');
       assert.equal(fetched, 0, '无缺失不浪费 3MB 拉取');
+    });
+    await ta('价格维护：周检尚未到期时也查新模型，未匹配项当天不重复下载', async () => {
+      let plans = { priceSource: { url: 'https://src.test/prices.json', lastCheck: new Date().toISOString() } };
+      let models = ['unknown-model'];
+      let fetches = 0;
+      const deps = {
+        loadPlans: () => plans,
+        savePlans: next => { plans = next; },
+        distinctModels: () => models,
+        fetchCatalog: async () => {
+          fetches++;
+          return { ok: true, text: '{"new-model":{"input_cost_per_token":0.000001,"output_cost_per_token":0.000002}}' };
+        },
+        notify: { add() {} },
+      };
+      assert.equal((await priceAutoMod.runPriceMaintenance(deps)).reason, 'interval');
+      assert.deepEqual(plans.priceAuto.missed, ['unknown-model']);
+      assert.equal((await priceAutoMod.runPriceMaintenance(deps)).supplement.skipped, 'interval');
+      assert.equal(fetches, 1);
+      models.push('new-model');
+      assert.deepEqual((await priceAutoMod.runPriceMaintenance(deps)).supplement.matched, ['new-model']);
+      assert.equal(fetches, 2);
+      assert.equal(plans.priceOverrides['new-model'].in, 7.2);
     });
   }
 
@@ -2905,6 +3145,36 @@ t('预算节：工具 cnyPerMonth 配置时出现（月报直接比月额度）'
   const hs = http.createServer(requestHandler);
   await new Promise(r => hs.listen(0, '127.0.0.1', r));
   const P = hs.address().port;
+
+  await ta('Pro API 赠金：本机独立采样、拒绝无效账单，过期与只读端隔离', async () => {
+    const credit = require('../server/lib/pro-api-credit');
+    const send = fields => httpJson(P, '/api/pro-api-credit', { method: 'POST', body: JSON.stringify(fields) });
+    const g = { received: '2025-12-27', expires: '2026-01-16', totalUsd: '40', remainingUsd: '37.82' };
+    assert.equal(credit.read(), null);
+    assert.equal((await send({ ...g, extra: 'ignored' })).status, 200);
+    const snap = credit.read();
+    assert.equal(snap.usedUsd, 2.18);
+    assert.equal(snap.stale, false);
+    assert.ok(!('extra' in snap));
+    assert.equal(credit.read(snap.sampledAt + 12 * 3600_000).stale, true);
+    assert.equal(credit.read(Date.parse('2026-01-15T16:00:00Z')).daysLeft, 0);
+    assert.equal(credit.read(Date.parse('2026-01-16T16:00:00Z')).daysLeft, -1);
+    for (const bad of [{ totalUsd: 0 }, { remainingUsd: '' }, { remainingUsd: null }, { remainingUsd: 40.01 },
+      { remainingUsd: -1 }, { remainingUsd: 3.555 }, { expires: '2026-02-30' }, { received: '2025-12-26' }]) {
+      assert.equal((await send({ ...g, ...bad })).status, 400);
+    }
+    assert.equal(credit.read().remainingUsd, 37.82);
+    const prior = process.env.AI_QUOTA_HISTORY;
+    try {
+      process.env.AI_QUOTA_HISTORY = 'readonly';
+      assert.equal((await send(g)).status, 403);
+    } finally {
+      if (prior == null) delete process.env.AI_QUOTA_HISTORY;
+      else process.env.AI_QUOTA_HISTORY = prior;
+    }
+    assert.equal((await send({ ...g, remainingUsd: 0 })).status, 200);
+    assert.equal(credit.read().usedPercent, 100);
+  });
 
   await ta('GET /api/report：week/month 各一，title/data.type 对应、周跨度整 7 天、月起始为 1 号', async () => {
     const w = await httpJson(P, '/api/report?type=week');
@@ -3271,17 +3541,17 @@ t('sync-state 状态机：3 连败首报、恢复清零、持续失败每日重�
   assert.equal(t.fails, FAILS_TO_ALERT);
 });
 
-t('calcSyncStale：12h 阈值边界 / 时钟回拨防护 / 无 marker 返回 null', () => {
+t('calcSyncStale：30 分钟阈值边界 / 时钟回拨防护 / 无 marker 返回 null', () => {
   const { calcSyncStale, STALE_AFTER_HOURS } = require('../server/lib/snapshot');
   const now = Date.now();
   assert.equal(calcSyncStale(null, now), null);
   assert.equal(calcSyncStale({ syncedAt: 'x' }, now), null, '脏值防御');
   assert.equal(calcSyncStale({ syncedAt: now + 60e3 }, now), null, '未来时间戳按不可信处理');
-  let st = calcSyncStale({ syncedAt: now - 11.9 * 3600e3 }, now);
-  assert.equal(st.active, false, '11.9h 未越阈值');
+  let st = calcSyncStale({ syncedAt: now - STALE_AFTER_HOURS * 3600e3 }, now);
+  assert.equal(st.active, false, '30 分钟未越阈值');
   st = calcSyncStale({ syncedAt: now - (STALE_AFTER_HOURS + 0.1) * 3600e3 }, now);
-  assert.equal(st.active, true, '12.1h 越阈值');
-  assert.equal(st.ageHours, 12.1);
+  assert.equal(st.active, true, '超过 30 分钟');
+  assert.equal(st.ageHours, STALE_AFTER_HOURS + 0.1);
   assert.equal(st.syncedAt, now - (STALE_AFTER_HOURS + 0.1) * 3600e3);
 });
 
@@ -3359,7 +3629,17 @@ console.log('== 集成：mcp.js report 冒烟（子进程 + 独立配置目录�
     }
   });
 
-  await ta('Google AI Pro 两处卡片使用同一月费，数据不足时不生成倍数或实时额度', async () => {
+  await ta('套餐：7 天明细仅按自然日筛选，不修改趋势与当月数据', async () => {
+    const { setSnap } = await import('../web/js/state.js');
+    const { todayKey } = await import('../web/js/utils.js');
+    const now = Date.parse(todayKey());
+    const dailyKeys = [31, 20, 9, 7, 6, 1, 0].map(d => new Date(now - d * 86400e3).toISOString().slice(0, 10));
+    setSnap({ agg: { dailyKeys }, detailDays: 7 });
+    const { detailKeys } = await import('../web/js/state.js');
+    assert.deepEqual(detailKeys(), dailyKeys.slice(-3).reverse());
+    assert.equal(dailyKeys.length, 7);
+  });
+  await ta('Google AI Pro 仅在配置订阅后显示，移除后旧额度和本机活动不会恢复套餐', async () => {
     const elements = new Map();
     const get = id => {
       if (!elements.has(id)) elements.set(id, {
@@ -3385,6 +3665,15 @@ console.log('== 集成：mcp.js report 冒烟（子进程 + 独立配置目录�
       antigravityUsage: { conversations: 2, generations: 7 },
     };
     setSnap(snapshot);
+    const checkUnsubscribed = () => {
+      renderPlanValue();
+      renderQuotaCards();
+      assert.doesNotMatch(get('planValueCards').innerHTML, /Google AI Pro|pv-google-ai-pro|19\.99/);
+      assert.doesNotMatch(get('quotaCards').innerHTML, /Google AI Pro|Gemini Models|19\.99/);
+      assert.match(get('planValueCards').innerHTML, /pv-codex/);
+    };
+    checkUnsubscribed();
+    snapshot.plans.subscriptions = [{ name: ' Google AI PRO ' }];
     renderPlanValue();
     renderQuotaCards();
     assert.match(get('planValueCards').innerHTML, /美国官网参考价/);
@@ -3408,6 +3697,28 @@ console.log('== 集成：mcp.js report 冒烟（子进程 + 独立配置目录�
     assert.match(valueCards, /¥130\/月/);
     assert.match(valueCards, /pv-codex/);
     assert.match(get('quotaCards').innerHTML, /¥130\/月/);
+    snapshot.plans.subscriptions = [];
+    checkUnsubscribed();
+    delete snapshot.plans.subscriptions;
+    checkUnsubscribed();
+  });
+
+  await ta('Pro API 赠金：与当前 Plus 账号独立，旧余额带过期提示，不标实时', async () => {
+    const { setSnap } = await import('../web/js/state.js');
+    const { renderQuotaCards } = await import('../web/js/render-cards.js');
+    const q = { available: true, provider: 'ChatGPT Plus', fetchedAt: Date.now() };
+    const snap = { plans: { plans: {} }, chatgptQuota: q, proApiCredit: null };
+    setSnap(snap);
+    const render = () => { renderQuotaCards(); return document.getElementById('quotaCards').innerHTML; };
+    assert.doesNotMatch(render(), /OpenAI API · Pro 赠金/);
+    snap.proApiCredit = require('../server/lib/pro-api-credit').read(Date.parse('2026-01-17'));
+    const html = render();
+    assert.match(html, /ChatGPT Plus/);
+    assert.match(html, /OpenAI API · Pro 赠金/);
+    assert.match(html, /已到期/);
+    assert.match(html, /上次余额/);
+    assert.match(html, /100.00%/);
+    assert.doesNotMatch(html.split('OpenAI API · Pro 赠金').pop(), />实时</);
   });
 
   for (const s of [hs, sink, e2eSink]) s.close();

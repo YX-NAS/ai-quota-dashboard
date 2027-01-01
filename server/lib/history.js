@@ -534,12 +534,15 @@ function vpnLatest() {
 
 // 全历史出现过的模型名（daily_model 去重；供「缺失单价自动补充」圈定范围）。
 // 归档关闭/库不可读时返回空数组（调用方据此跳过补充，不报错）。
-function distinctModels() {
+function distinctModels(since) {
   if (!enabled()) return [];
   try {
     const conn = open();
     if (!conn) return [];
-    return conn.prepare('SELECT DISTINCT model FROM daily_model').all()
+    const rows = since
+      ? conn.prepare('SELECT DISTINCT model FROM daily_model WHERE date >= ?').all(since)
+      : conn.prepare('SELECT DISTINCT model FROM daily_model').all();
+    return rows
       .map(r => r.model).filter(m => typeof m === 'string' && m);
   } catch { return []; }
 }

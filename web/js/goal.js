@@ -39,7 +39,13 @@ export function renderGoalBanner() {
   if (!goal) { box.innerHTML = ''; return; }
   const today = todayKey();
   const t = (snap.agg.daily[today] || {}).__total;
-  const spent = t ? cny(t) : 0;
+  if (!t) {
+    box.innerHTML = `<div class="goal g0"><div class="goal-head">
+      <span class="goal-title">当日目标成本</span><span class="goal-num">— / ${fmtCny(goal)}</span>
+    </div></div>`;
+    return;
+  }
+  const spent = cny(t);
   const pct = Math.min(spent / goal * 100, 999);
   const tier = goalTier(pct);
   const eta = goalEta(spent, goal);

@@ -1,7 +1,7 @@
 // 设置面板：额度 Key / 预警推送 / 单价编辑与在线更新，保存与加载逻辑（含全部按钮绑定）
 import { esc, toast, hourOptions } from './utils.js';
 import { snap } from './state.js';
-import { TOOLS, ANTIGRAVITY_CARD } from './render-cards.js';
+import { TOOLS, ANTIGRAVITY_CARD, isGoogleAiPro } from './render-cards.js';
 
 // 保存 / 单价在线应用后要重拉快照并重渲染：load 归 main.js 所有（loadSeq 守卫在 load 内），
 // 由 main 启动时注入，避免 settings → main 的循环依赖
@@ -74,7 +74,7 @@ function renderAlertsEditor(p) {
     <div class="qk-hint" id="sAlertTestMsg" hidden></div>
     <label>触发阈值（百分比 ≥ 即推送，0~100）</label>
     <div class="th-row">
-      <span>5h 窗口 <input id="sTh5h" type="number" min="0" max="100" value="${th.fiveHour ?? 85}">%</span>
+      <span>短时窗口 <input id="sTh5h" type="number" min="0" max="100" value="${th.fiveHour ?? 85}">%</span>
       <span>周窗口 <input id="sThWk" type="number" min="0" max="100" value="${th.weekly ?? 85}">%</span>
       <span>当日目标 <input id="sThGoal" type="number" min="0" max="100" value="${th.dailyGoalPct ?? 100}">%</span>
       <span>VPN 已用 <input id="sThVpn" type="number" min="0" max="100" value="${th.vpnUsed ?? 90}">%</span>
@@ -107,7 +107,7 @@ function renderPriceOnlineEditor(p) {
   return `<hr><div class="qk-hint">在线更新单价 —— 从价格源 JSON 拉取最新模型价（元/百万 token）：先「检查更新」预览差异，确认后「应用更新」写入下方覆盖表（应用后立即按新价重算历史，可随时手改或恢复默认）。开启自动检查后每周拉取一次，有调价 / 模型上线 / 下线就自动应用并推送通知。</div>
     <label>价格源 URL</label>
     <input id="sPriceUrl" type="text" value="${esc(ps.url || DEFAULT_PRICE_URL)}" placeholder="${DEFAULT_PRICE_URL}" spellcheck="false">
-    <label class="ck"><input id="sPriceAuto" type="checkbox" ${ps.auto !== false ? 'checked' : ''}> 每周自动检查（有变化自动应用并推送通知）</label>
+    <label class="ck"><input id="sPriceAuto" type="checkbox" ${ps.auto !== false ? 'checked' : ''}> 每周检查调价，每小时检查新用到的未定价模型</label>
     <div class="price-src-row">
       <button type="button" id="priceCheck">检查更新</button>
       <button type="button" id="priceApply" disabled>应用更新</button>
@@ -224,7 +224,7 @@ const QUOTA_KEY_FIELDS = [
   ['zhipu', 'organizationId', '智谱 · Organization ID（org-xxx，与 Project ID 成对填；留空 = 自动定位团队项目）'],
   ['zhipu', 'projectId', '智谱 · Project ID（proj-xxx）'],
   ['minimax', 'apiKey', 'MiniMax · API Key（留空 = 从 WorkBuddy models.json 读取）'],
-  ['chatgpt', 'accessToken', 'ChatGPT · Access Token（一般留空，自动读 codex 登录；手动填的过期需自行更新）'],
+  ['chatgpt', 'accessToken', 'ChatGPT · Access Token（留空跟随 Codex 切换账号；手填后固定账号）'],
   ['deepseek', 'apiKey', 'DeepSeek · API Key（sk-...；留空 = 从 ZCode 自定义模型 / cc-switch 配置读取）'],
   ['moonshot', 'apiKey', 'Kimi · API Key（sk-...；留空 = 从 ZCode 自定义模型 / cc-switch 配置读取）'],
   ['volcengine', 'apiKey', '火山方舟 · API Key（ark-...；留空 = 从 ZCode 自定义模型读取；卡片展示在售模型清单）'],
@@ -287,6 +287,7 @@ function renderSettingsBody(p) {
     `<label>USD → CNY 汇率</label><input id="sFx" type="number" step="0.01" value="${p.usdCnyRate}">` +
     `<label>🎯 当日目标成本（等价 ¥/天）</label><input id="sGoal" type="number" step="10" min="0" value="${(p.dailyGoal || {}).cny ?? 200}">` +
     `<label>📶 每日流量目标（GB/天，上下行合计，0 = 不显示进度条）</label><input id="sNetGoal" type="number" step="1" min="0" value="${(p.dailyGoal || {}).networkGB ?? 0}">` +
+    `<div class="qk-hint">当前套餐 · ${esc(snap?.plans?.plans?.codex?.plan || '待识别')}。下方为保存的费用配置。可在订阅套餐中分别添加 ChatGPT Plus 和 ChatGPT Pro，工具填 codex。</div>` +
     Object.entries(p.plans).map(([k, v]) =>
       `<label>${esc(v.label)} · 月额度（等价 ¥，留空 = 未配置）</label>
        <input data-plan="cny:${k}" type="number" step="0.01" value="${v.cnyPerMonth ?? ''}" placeholder="未配置">
@@ -300,12 +301,13 @@ function renderSettingsBody(p) {
     [...TOOLS, ANTIGRAVITY_CARD].map(t => `<label class="ck"><input data-hide="${t.key}" type="checkbox" ${(p.hiddenCards || []).includes(t.key) ? '' : 'checked'}> ${t.name}</label>`).join('') +
     `</div>` +
     renderSubsEditor(p.subscriptions) +
-    `<hr><div class="qk-hint">Google AI Pro · 从 Antigravity /usage 录入剩余百分比。</div>` +
-    ANTIGRAVITY_QUOTA_FIELDS.map(([key, name]) =>
-      `<label>${name} · 剩余 %<input data-ag-quota="${key}" type="number" min="0" max="100" step="0.01"
-        value="${Number.isFinite(p.antigravityQuota?.[key]) ? p.antigravityQuota[key] : ''}"></label>`
-    ).join('') +
-    `<label class="ck"><input id="sAgQuotaSample" type="checkbox"> 保存本次额度采样（含读数相同的情况）</label>` +
+    (Array.isArray(p.subscriptions) && p.subscriptions.some(isGoogleAiPro) ?
+      `<hr><div class="qk-hint">Google AI Pro · 从 Antigravity /usage 录入剩余百分比。</div>` +
+      ANTIGRAVITY_QUOTA_FIELDS.map(([key, name]) =>
+        `<label>${name} · 剩余 %<input data-ag-quota="${key}" type="number" min="0" max="100" step="0.01"
+          value="${Number.isFinite(p.antigravityQuota?.[key]) ? p.antigravityQuota[key] : ''}"></label>`
+      ).join('') +
+      `<label class="ck"><input id="sAgQuotaSample" type="checkbox"> 保存本次额度采样（含读数相同的情况）</label>` : '') +
     `<hr><div class="qk-hint">额度 / 余额 Key —— 已配置的显示为脱敏（如 <code>88b9…GXlN</code>），不改即保留；清空 = 回退自动发现；输入新值 = 覆盖</div>` +
     QUOTA_KEY_FIELDS.map(([t, f, label]) =>
       `<label>${label}</label>

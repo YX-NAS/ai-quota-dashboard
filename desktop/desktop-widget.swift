@@ -5,10 +5,8 @@ import Cocoa
 import SwiftUI
 import UniformTypeIdentifiers
 
-// 看板端口发现：① 环境变量 AI_QUOTA_PORT ② 仓库根 config/.port（bundlePath 上跳两级）③ 默认 7788，启动读一次后缓存
+// 每次取数读取实际端口，服务重启换端口时小组件也能跟随。
 func serverPort() -> Int {
-    enum PortCache { static var port = 0 }
-    if PortCache.port > 0 { return PortCache.port }
     var port = 0
     if let s = ProcessInfo.processInfo.environment["AI_QUOTA_PORT"] { port = Int(s) ?? 0 }
     if port <= 0 {
@@ -17,8 +15,7 @@ func serverPort() -> Int {
             port = Int(s.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
         }
     }
-    PortCache.port = port > 0 ? port : 7788
-    return PortCache.port
+    return (1...65535).contains(port) ? port : 7788
 }
 
 // ---------- 数据 ----------
@@ -39,6 +36,7 @@ struct UsageAgg {
 }
 struct QuotaWindow { var usedPercent: Int?; var resetMsLeft: Double? }
 struct PlanQuota {
+    var shortWindow = "5h"
     var provider = ""
     var shortName = ""
     var costText = ""            // 月费标注（$19.9/月·≈¥143 / ¥119/月）
@@ -55,14 +53,14 @@ struct GoogleProQuota {
     let sampledAt: Date?
     let groups: [Group]
 
-    init(plans: [String: Any]) {
+    init?(plans: [String: Any]) {
         let subscriptions = plans["subscriptions"] as? [[String: Any]] ?? []
-        let subscription = subscriptions.first {
+        guard let subscription = subscriptions.first(where: {
             ($0["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "google ai pro"
-        }
-        if let price = subscription?["payCnyPerMonth"] as? NSNumber, price.doubleValue > 0 {
+        }) else { return nil }
+        if let price = subscription["payCnyPerMonth"] as? NSNumber, price.doubleValue > 0 {
             monthlyPrice = String(format: "¥%.2f/月", price.doubleValue)
-        } else if let price = subscription?["usdPerMonth"] as? NSNumber, price.doubleValue > 0 {
+        } else if let price = subscription["usdPerMonth"] as? NSNumber, price.doubleValue > 0 {
             monthlyPrice = String(format: "$%.2f/月", price.doubleValue)
         } else {
             monthlyPrice = "$19.99/月 · 美区参考"
@@ -95,9 +93,11 @@ struct PaygRowData {
 }
 struct WidgetData {
     var ok = false
+    var stale = false
     var req = 0, tok = 0
     var cny = 0.0, payUsd = 0.0
     var quotas: [PlanQuota] = []
+    var planNotice = ""
     var googlePro: GoogleProQuota?
     var payg: [PaygRowData] = []
     var paygToday = 0.0          // 按量服务商今日费用合计
@@ -145,7 +145,7 @@ func bjToday() -> String {
     return f.string(from: Date())
 }
 
-// 拉一次 /api/summary 组装卡片数据（内部 6s 超时兜底）。
+// 拉一次 /api/summary 组装卡片数据，给首次构建留出 25 秒。
 // 并发交接说明：sem.wait 超时返回后，URLSession 回调线程仍可能迟到执行——out 被逃逸闭包按引用
 // 捕获，若回调直接改写 out 会与调用线程 return 时的结构体拷贝构成无同步数据竞争（撕裂读风险）。
 // 因此回调先在局部变量 r 装好完整结果，最后在锁内一次性交给 out；调用线程也在锁内读出快照。
@@ -155,7 +155,8 @@ func fetchWidgetData() -> WidgetData {
     let lock = NSLock()
     let sem = DispatchSemaphore(value: 0)
     let u = URL(string: "http://127.0.0.1:\(serverPort())/api/summary?days=8")!
-    URLSession.shared.dataTask(with: u) { data, _, _ in
+    let request = URLRequest(url: u, timeoutInterval: 25)
+    let task = URLSession.shared.dataTask(with: request) { data, _, _ in
         defer { sem.signal() }
         guard let d = data,
               let obj = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any],
@@ -195,14 +196,28 @@ func fetchWidgetData() -> WidgetData {
             }
             return ""
         }
-        let shortToolMap = [("chatgptQuota", "ChatGPT", "codex"), ("minimaxQuota", "MiniMax", "workbuddy"), ("zhipuQuota", "智谱", "")]
+        let tracked = obj["subscriptionStatus"] as? [[String: Any]]
+        r.planNotice = (tracked ?? []).compactMap { item -> String? in
+            guard let name = item["name"] as? String, let state = item["status"] as? String,
+                  !["live", "sample"].contains(state) else { return nil }
+            return name.replacingOccurrences(of: "ChatGPT ", with: "") + (state == "unlinked" ? " 待连接" : state == "changed" ? " 套餐变更" : " 待核验")
+        }.joined(separator: " · ")
+        let shortToolMap = [("chatgptQuota", "ChatGPT", "codex"), ("plusQuota", "Plus", ""), ("minimaxQuota", "MiniMax", "workbuddy"), ("zhipuQuota", "智谱", "")]
         for (key, short, toolKey) in shortToolMap {
             guard let q = obj[key] as? [String: Any], (q["available"] as? Bool) == true else { continue }
             var pq = PlanQuota()
             pq.provider = (q["provider"] as? String) ?? short
-            pq.shortName = short
-            pq.costText = toolKey.isEmpty ? "" : costText(toolKey)
+            pq.shortName = key == "chatgptQuota" ? pq.provider.replacingOccurrences(of: "ChatGPT ", with: "") : short
+            let planID = key == "minimaxQuota" ? "minimax" : key == "zhipuQuota" ? "zhipu" : pq.shortName.lowercased()
+            if q["archived"] as? Bool == true { pq.shortName += "·采样" }
+            if let tracked = tracked {
+                let price = tracked.first { $0["id"] as? String == planID }?["price"] as? String
+                pq.costText = price.map { $0 + "/月" } ?? ""
+            } else if !toolKey.isEmpty { pq.costText = costText(toolKey) }
             if let fh = q["fiveHour"] as? [String: Any] {
+                if key == "minimaxQuota" {
+                    pq.shortWindow = (fh["hours"] as? NSNumber).map { $0.stringValue + "h" } ?? "短时"
+                }
                 pq.fiveHour = QuotaWindow(usedPercent: (fh["usedPercent"] as? NSNumber)?.intValue, resetMsLeft: (fh["resetMsLeft"] as? NSNumber)?.doubleValue)
             }
             if let wk = q["weekly"] as? [String: Any] {
@@ -314,10 +329,16 @@ func fetchWidgetData() -> WidgetData {
             }
         }
         r.ok = true
-        r.fetchedAt = Date()
+        if let ms = obj["builtAt"] as? Double {
+            r.fetchedAt = Date(timeIntervalSince1970: ms / 1000)
+            r.stale = Date().timeIntervalSince(r.fetchedAt) > 150
+        } else {
+            r.fetchedAt = Date()
+        }
         lock.lock(); out = r; lock.unlock()
-    }.resume()
-    _ = sem.wait(timeout: .now() + 6)
+    }
+    task.resume()
+    if sem.wait(timeout: .now() + 25) == .timedOut { task.cancel() }
     lock.lock(); let snapshot = out; lock.unlock()
     return snapshot
 }
@@ -494,6 +515,9 @@ struct CardView: View {
                     .font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
                 Text(store.data.fetchedAt == .distantPast ? "" : store.data.fetchedAt.formatted(.dateTime.hour().minute()))
                     .font(.system(size: 9)).foregroundStyle(.tertiary)
+                if store.data.stale {
+                    Text("待更新").font(.system(size: 9)).foregroundStyle(.orange)
+                }
                 Spacer()
                 CircleBtn(symbol: "arrow.clockwise", tip: "立即刷新", action: onRefresh)
                 CircleBtn(symbol: store.data.collapsed ? "chevron.down" : "chevron.up",
@@ -501,7 +525,7 @@ struct CardView: View {
                 CircleBtn(symbol: "xmark", tip: "退出小组件", action: onClose)
             }
             if !store.data.ok {
-                Text("看板服务未响应\n启动: node server/index.js")
+                Text(store.loading ? "正在读取看板数据…" : "暂时无法读取看板数据")
                     .font(.system(size: 11)).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .center).padding(.vertical, 12)
             } else if store.data.collapsed {
                 // 折叠态：费用 + 总 token + 各套餐 5h 百分比（所有字段单行）
@@ -520,11 +544,14 @@ struct CardView: View {
                     Text("\(store.data.req) 次 · \(fmtTok(store.data.tok)) tokens")
                         .font(.system(size: 10)).foregroundStyle(.secondary)
                         .lineLimit(1).fixedSize(horizontal: true, vertical: false)
-                    HStack(spacing: 10) {
-                        Text("5h").font(.system(size: 10)).foregroundStyle(.tertiary)
+                    HStack(spacing: 6) {
                         ForEach(store.data.quotas, id: \.shortName) { q in
-                            CompactQuota(name: q.shortName, used: q.fiveHour.usedPercent.map(Double.init))
+                            CompactQuota(name: q.shortName, used: [q.fiveHour.usedPercent, q.weekly.usedPercent].compactMap { $0 }.max().map(Double.init))
                         }
+                    }
+                    .help("各套餐已用比例最高的窗口")
+                    if !store.data.planNotice.isEmpty {
+                        Text(store.data.planNotice).font(.system(size: 10)).foregroundStyle(.orange)
                     }
                     if let quota = store.data.googlePro {
                         let label = Text("Google AI Pro").font(.system(size: 10)).foregroundStyle(.tertiary)
@@ -608,12 +635,18 @@ struct CardView: View {
                     }
                     .padding(.top, 3)
                 }
-                // ---------- 套餐统计（月费标注 + 5h/周额度条） ----------
+                if !store.data.planNotice.isEmpty {
+                    Text(store.data.planNotice).font(.system(size: 11)).foregroundStyle(.orange)
+                }
                 ForEach(store.data.quotas, id: \.shortName) { q in
                     VStack(alignment: .leading, spacing: 3) {
                         PlanTitle(name: q.shortName, cost: q.costText)
-                        Bar(label: "5h", pct: q.fiveHour.usedPercent, reset: q.fiveHour.resetMsLeft)
-                        Bar(label: "周", pct: q.weekly.usedPercent, reset: q.weekly.resetMsLeft)
+                        if q.fiveHour.usedPercent != nil {
+                            Bar(label: q.shortWindow, pct: q.fiveHour.usedPercent, reset: q.fiveHour.resetMsLeft)
+                        }
+                        if q.weekly.usedPercent != nil {
+                            Bar(label: "周", pct: q.weekly.usedPercent, reset: q.weekly.resetMsLeft)
+                        }
                     }
                     .padding(.top, 2)
                 }
@@ -734,18 +767,25 @@ struct HeightProbe: View {
 
 final class DataStore: ObservableObject {
     @Published var data = WidgetData()
+    @Published private(set) var loading = false
     private var timer: Timer?
     private let collapseKey = "AIQuotaWidgetCollapsed"
     init() {
         data.collapsed = UserDefaults.standard.bool(forKey: collapseKey)
         reload()
-        // 120s：与「随时检测」语义对齐（服务端 60s 快照 + key 探活，卡片取最近一次）
-        timer = Timer.scheduledTimer(withTimeInterval: 120, repeats: true) { [weak self] _ in self?.reload() }
+        timer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in self?.reload() }
     }
     func reload() {
+        guard !loading else { return }
+        loading = true
         DispatchQueue.global().async {
             var d = fetchWidgetData()
             DispatchQueue.main.async {
+                self.loading = false
+                if !d.ok && self.data.ok {
+                    self.data.stale = true
+                    return
+                }
                 d.collapsed = self.data.collapsed // 刷新不丢折叠状态
                 self.data = d
             }
@@ -920,7 +960,7 @@ final class WidgetAppDelegate: NSObject, NSApplicationDelegate {
                 guard let png = rep.representation(using: .png, properties: [:]) else { return }
                 try? png.write(to: URL(fileURLWithPath: dumpPath))
             }
-            // 折叠态窗口很矮，等数据回来（fetchWidgetData 6s 超时）后再连拍几帧
+            // 给窗口布局和首帧渲染留出时间。
             DispatchQueue.main.asyncAfter(deadline: .now() + 4) { snap(); NSApp.terminate(nil) }
         }
     }

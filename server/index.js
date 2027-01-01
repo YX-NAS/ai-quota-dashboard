@@ -18,9 +18,12 @@
 const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
+const { Worker } = require('node:worker_threads');
 const { version } = require('../package.json');
 
 const plansStore = require('./lib/plans');
+const proApiCredit = require('./lib/pro-api-credit');
+const monitor = require('./lib/subscription-monitor');
 const { makePricer, DEFAULT_PRICING } = require('./lib/pricing');
 const priceSource = require('./lib/price-source');
 const { buildReport } = require('./lib/report');
@@ -41,22 +44,80 @@ const PRICE_AUTO_TICK_MS = 3600_000; // 周自动查价 tick 周期：1h（到�
 
 let cache = { builtAt: 0, payload: null };
 let building = null; // in-flight 构建Promise：并发请求 await 同一次构建，避免首建竞态 500
+let worker = null;
+
+function collectSnapshot() {
+  // 直接导入服务的调用方沿用进程内采集。常驻 HTTP 服务将同步解析和 SQLite 工作交给线程。
+  if (require.main !== module) return buildSnapshot();
+  if (!worker) {
+    const instance = new Worker(path.join(__dirname, 'lib', 'snapshot-worker.js'));
+    instance.on('error', error => console.error('[ai-quota] 采集线程异常:', error.message));
+    instance.once('exit', () => { if (worker === instance) worker = null; });
+    worker = instance;
+  }
+  const current = worker;
+  return new Promise((resolve, reject) => {
+    const cleanup = () => {
+      current.off('message', onMessage);
+      current.off('error', onError);
+      current.off('exit', onExit);
+    };
+    const onMessage = ({ snapshot, error }) => {
+      cleanup();
+      if (error) reject(new Error(error));
+      else resolve(snapshot);
+    };
+    const onError = error => {
+      cleanup();
+      worker = null;
+      reject(error);
+    };
+    const onExit = code => onError(new Error('采集线程退出 (' + code + ')'));
+    current.once('message', onMessage);
+    current.once('error', onError);
+    current.once('exit', onExit);
+    try { current.postMessage(null); }
+    catch (error) { onError(error); }
+  });
+}
 
 async function ensureFresh(force = false) {
   const age = Date.now() - cache.builtAt;
   if (!force && cache.payload && age < REFRESH_MS) return cache.payload;
   if (building) return building; // 已在构建：并发调用等同一个 Promise
-  building = buildSnapshot()
+  building = Promise.resolve().then(collectSnapshot)
     .then(p => {
+      const plans = plansStore.load();
+      try {
+        monitor.update(p, plans, notify, proApiCredit.read());
+      } catch {
+        p.collectorErrors.subscriptionMonitor = '核验记录不可读或保存失败';
+      }
+      for (const q of [p.chatgptQuota, p.plusQuota]) if (q) delete q.accountRef;
       cache.payload = p; cache.builtAt = p.builtAt;
       // 额度预警 + 定时推送（每日摘要/周月报）：构建成功后异步评估（内部整体 try/catch，不 await、不影响 API 响应）
-      const plans = plansStore.load();
       alerts.run(p, plans).catch(() => {});
       push.runScheduled(p, plans).catch(() => {});
       return p;
     })
+    .catch(error => {
+      console.error('[ai-quota] 快照构建失败:', error.message);
+      throw error;
+    })
     .finally(() => { building = null; });
   return building;
+}
+
+function readSnapshot() {
+  if (!cache.payload) return ensureFresh();
+  ensureFresh().catch(() => {});
+  return cache.payload;
+}
+
+async function refreshAfterSettings() {
+  // 配置可能在采集途中保存，等待旧轮结束再构建，确保这一轮读取到新配置。
+  if (building) await building.catch(() => {});
+  return ensureFresh(true);
 }
 
 // Host 白名单：本机主机名（带任意端口）+ AQD_HOSTS 逗号分隔的部署域名（v1.7，云端访问用）。
@@ -167,13 +228,26 @@ const requestHandler = async (req, res) => {
       return res.end(JSON.stringify({ ok: true }));
     }
 
+    const localCredit = auth.isLocalExempt(req) && process.env.AI_QUOTA_HISTORY !== 'readonly';
+    if (url.pathname === '/api/pro-api-credit') {
+      if (!localCredit) return sendJson(res, 403, { error: '仅限本机更新' });
+      if (req.method !== 'POST') return sendJson(res, 405, { error: '仅支持 POST' });
+      const parsed = await readJsonBody(req);
+      if (!parsed.ok) return sendJson(res, parsed.code, { error: parsed.error });
+      if (!proApiCredit.save(parsed.body)) {
+        return sendJson(res, 400, { error: '请核对到账日、到期日及美元余额，不能用旧账期覆盖新账期。' });
+      }
+      return sendJson(res, 200, { ok: true, grant: proApiCredit.read() });
+    }
     if (url.pathname === '/api/summary') {
       const days = Math.max(1, Math.min(Number(url.searchParams.get('days')) || 30, 3650)); // 归档后历史可远超 raw 扫描窗口
-      const snap = await ensureFresh();
+      const snap = await readSnapshot();
       // 只回最近 N 天的 daily
-      const cutoff = new Date(Date.now() - days * 86400e3 + 8 * 3600e3).toISOString().slice(0, 10);
+      const cutoff = new Date(Date.now() - (days - 1) * 86400e3 + 8 * 3600e3).toISOString().slice(0, 10);
       const daily = Object.fromEntries(Object.entries(snap.agg.daily).filter(([d]) => d >= cutoff));
-      return sendJson(res, 200, { ...snap, agg: { ...snap.agg, daily, dailyKeys: Object.keys(daily).sort() } });
+      const showCredit = localCredit && (!snap.plans.trackedPlans || snap.plans.trackedPlans.includes('pro'));
+      return sendJson(res, 200, { ...snap, proApiCredit: showCredit ? proApiCredit.read() : undefined,
+        agg: { ...snap.agg, daily, dailyKeys: Object.keys(daily).sort() } });
     }
     if (url.pathname === '/api/refresh') {
       // POST-only（与前端刷新按钮契约一致）：强制重建有副作用，GET 形式可被预取/跨站驱动
@@ -188,7 +262,7 @@ const requestHandler = async (req, res) => {
       const maxOffset = type === 'month' ? 120 : 520;
       const offset = Number.isFinite(offsetRaw) && offsetRaw >= 0 && offsetRaw <= maxOffset
         ? Math.floor(offsetRaw) : 0;
-      const snap = await ensureFresh();
+      const snap = await readSnapshot();
       const r = buildReport(snap.agg, snap.plans, { type, offset });
       return sendJson(res, 200, { ok: true, title: r.title, markdown: r.markdown, data: r.data });
     }
@@ -204,7 +278,7 @@ const requestHandler = async (req, res) => {
       const body = parsedBody.body;
       if (!body || typeof body !== 'object' || Array.isArray(body)) return sendJson(res, 400, { error: 'JSON 必须为对象' });
       plansStore.save(plansStore.applyPlansUpdate(plansStore.load(), body));
-      await ensureFresh(true); // 立即按新配置重算
+      await refreshAfterSettings();
       return sendJson(res, 200, { ok: true });
     }
 
@@ -280,7 +354,7 @@ const requestHandler = async (req, res) => {
           modelsSeen: parsed.names, // 上线/下线判定基准：来源覆盖的模型名（含坏行名，防误报下线）
         });
         plansStore.save(next);
-        await ensureFresh(true); // 立即按新单价重算历史等价成本
+        await refreshAfterSettings();
         return sendJson(res, 200, { ok: true, applied: true, url: srcUrl, meta: parsed.meta, diff });
       }
       return sendJson(res, 200, { ok: true, applied: false, url: srcUrl, meta: parsed.meta, diff });
@@ -294,7 +368,7 @@ const requestHandler = async (req, res) => {
       const r = await priceAuto.runPriceSupplement({
         loadPlans: () => plansStore.load(),
         savePlans: next => plansStore.save(next),
-        ensureFresh,
+        ensureFresh: refreshAfterSettings,
       });
       return sendJson(res, r.ok ? 200 : 502, r);
     }
@@ -374,16 +448,19 @@ async function main() {
     const rs = snap.rowStats;
     console.log(`[ai-quota] 首次构建完成：${rs.zcode + rs.ccswitch + rs.codexSessions + rs.workbuddy + rs.claudeCode} 条请求`);
   }).catch(e => console.error('[ai-quota] 构建失败:', e.message));
-  setInterval(() => ensureFresh().catch(() => {}), REFRESH_MS);
+  setInterval(() => ensureFresh(true).catch(() => {}), REFRESH_MS);
 
   // 每周自动刷新模型单价（price-auto）：独立于快照循环 —— 应用后要 ensureFresh(true) 重算，
   // 挂在快照成功钩子里会自引用重入。1h tick 到点评估；启动后 45s 先评估一轮（超 7 天未查才真正拉取）。
   // 有差异自动应用 + webhook 通知；失败不动 lastCheck，下一轮 tick 再试。
-  const runPriceAuto = () => priceAuto.runPriceAuto({
-    loadPlans: () => plansStore.load(),
-    savePlans: next => plansStore.save(next),
-    ensureFresh,
-  }).catch(e => console.error('[price-auto] 异常:', e && e.message));
+  const runPriceAuto = () => {
+    if (process.env.AI_QUOTA_HISTORY === 'readonly') return;
+    return priceAuto.runPriceMaintenance({
+      loadPlans: plansStore.load,
+      savePlans: plansStore.save,
+      ensureFresh: refreshAfterSettings,
+    }).catch(e => console.error('[price-auto] 异常:', e.message));
+  };
   setTimeout(runPriceAuto, 45_000);
   setInterval(runPriceAuto, PRICE_AUTO_TICK_MS);
 }

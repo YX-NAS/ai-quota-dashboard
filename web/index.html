@@ -29,12 +29,12 @@ document.documentElement.dataset.theme = t;
     </svg>
     <div>
       <h1>AI 工具额度看板</h1>
-      <div class="sub"><span class="live-dot"></span>数据源：本机 <code>~/.zcode</code> · <code>~/.cc-switch</code> · <code>~/.workbuddy-ai</code> · <code>~/.claude</code> · 只读 · 每 60s 刷新 · <span id="updatedAt"></span> · 卡片可拖拽排序</div>
+      <div class="sub"><span class="live-dot"></span><span id="instanceMode">本机采集</span> · 每分钟更新 · <span id="updatedAt"></span></div>
     </div>
   </div>
   <div class="topbar-actions">
     <div class="notify-wrap">
-      <button id="notifyBtn" class="btn icon-btn" title="站内通知（价格更新 / 额度预警）">🔔<span id="notifyBadge" class="notify-badge" hidden></span></button>
+      <button id="notifyBtn" class="btn icon-btn" title="站内通知" aria-label="站内通知" aria-expanded="false" aria-controls="notifyPanel">🔔<span id="notifyBadge" class="notify-badge" hidden></span></button>
       <div id="notifyPanel" class="notify-panel glass" hidden>
         <div class="notify-head"><b>通知</b>
           <span class="notify-actions">
@@ -52,10 +52,15 @@ document.documentElement.dataset.theme = t;
 </header>
 
 <div id="errBanner" class="err-banner" hidden>
-  <span>看板服务未响应，数据可能已过期</span>
+  <span id="errMessage">无法读取看板数据</span>
   <button id="retryBtn" class="seg">重试</button>
 </div>
 
+<nav class="jump" aria-label="看板分区">
+  <a id="planLink" href="#subscriptions">我的套餐</a><a href="#quotaSection">赠金与流量</a>
+  <a href="#cards">工具用量</a><a href="#billingSection">按量计费</a><a href="#chart">趋势</a>
+  <a href="#reportBox">报表</a><a href="#healthSec">数据健康</a>
+</nav>
 <div id="goalBanner"></div>
 <div id="todaySummary"></div><!-- 今日速览（v1.8）：昨日同期 / 全天预计 / 主要花钱工具 / 最紧额度 -->
 <div id="staleBanner" class="warn-banner" hidden></div><!-- 云端展示端专用：主端同步断供提示（renderStaleBanner 填充） -->
@@ -63,6 +68,29 @@ document.documentElement.dataset.theme = t;
 <div id="onboard"></div>
 
 <div class="kpis" id="kpis"></div>
+<section id="subscriptions" hidden>
+  <h2>我的套餐 <span id="planCount" aria-live="polite"></span><button id="managePlans" class="btn">管理套餐</button></h2>
+  <div id="planGrid"></div>
+  <p class="plan-note">实时表示已取得额度。自动续费状态请在各平台确认。时间均为北京时间。</p>
+</section>
+<dialog id="planDialog" aria-labelledby="planTitle">
+  <form>
+    <div class="dlg-head"><h3 id="planTitle">管理套餐</h3></div>
+    <p>仅勾选仍在使用的套餐。取消勾选会停止额度监控和新提醒，保留本地用量历史。</p>
+    <label><input type="checkbox" name="plan" value="pro"> ChatGPT Pro</label>
+    <label><input type="checkbox" name="plan" value="plus"> ChatGPT Plus</label>
+    <label><input type="checkbox" name="plan" value="minimax"> MiniMax</label>
+    <label><input type="checkbox" name="plan" value="zhipu"> 智谱 Coding Plan</label>
+    <label><input type="checkbox" name="separatePlus"> Plus 使用独立登录目录</label>
+    <p>独立模式下，Pro 读取默认登录，Plus 读取 ~/.codex-plus。共用模式下，切换账号后会自动识别套餐。</p>
+    <footer><button type="button" class="btn">取消</button><button type="submit" class="btn">保存并刷新</button></footer>
+  </form>
+</dialog>
+<section id="quotaSection">
+  <h2>赠金与流量</h2>
+  <div class="cards" id="quotaCards"></div>
+</section>
+<h2>工具用量 <small class="mut">拖动卡片可排序</small></h2>
 <div class="cards" id="cards"></div>
 <div id="cardsAux"></div><!-- 提示/折叠条独立于卡片网格：避免占格或阻止 auto-fit 折叠空轨道 -->
 
@@ -71,17 +99,14 @@ document.documentElement.dataset.theme = t;
   <div class="cards" id="planValueCards"></div>
 </section>
 
-<section>
-  <h2>套餐统计（订阅月费 · 额度与用量）</h2>
-  <div class="cards" id="quotaCards"></div>
-</section>
+
 
 <section id="networkSec">
   <h2>网络流量（当前网络 · 每日目标）</h2>
   <div class="cards" id="networkNow"></div>
 </section>
 
-<section>
+<section id="billingSection">
   <h2>按量统计（服务商余额 · 用量费用 · Key 检测）</h2>
   <div class="cards" id="billingCards"></div>
 </section>
@@ -111,7 +136,7 @@ document.documentElement.dataset.theme = t;
 </section>
 
 <section id="chart">
-  <h2>每日成本趋势（近 30 天）</h2>
+  <h2>每日成本趋势（近 30 天）<small class="mut" id="chartCoverage"></small></h2>
   <div id="chartBox"></div>
 </section>
 
@@ -158,6 +183,22 @@ document.documentElement.dataset.theme = t;
 <section id="healthSec">
   <div id="healthBox"></div><!-- 数据健康（v1.8）：每个采集器的行数/耗时/错误 + 归档 + 云同步 -->
 </section>
+
+<dialog id="creditDlg" aria-labelledby="creditTitle">
+  <form id="creditForm">
+    <div class="dlg-head"><h3 id="creditTitle">更新 Pro 的 API 赠金</h3></div>
+    <p class="qk-hint">核对 <a href="https://platform.openai.com/settings/organization/billing/credit-grants" target="_blank" rel="noopener noreferrer">Credit grants ↗</a> 中对应的赠金行。Balance 左侧是剩余金额，右侧是总额。请勿填入充值余额或 Codex 点数。</p>
+    <label>到账日（Received）<input name="received" type="date" required></label>
+    <label>到期日（Expires）<input name="expires" type="date" required></label>
+    <label>剩余金额（美元）<input name="remainingUsd" type="number" min="0" step="0.01" required></label>
+    <label>本期总额（美元）<input name="totalUsd" type="number" min="0.01" step="0.01" required></label>
+    <div id="creditErr" class="settings-err" role="alert" hidden></div>
+    <div class="btns">
+      <button type="button" id="creditCancel">取消</button>
+      <button type="submit" class="primary">保存本次读数</button>
+    </div>
+  </form>
+</dialog>
 
 <dialog id="settingsDlg">
   <div class="dlg-head">

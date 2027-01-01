@@ -16,8 +16,10 @@ const priceSource = require('./price-source');
 const priceCatalog = require('./price-catalog');
 const history = require('./history');
 const notify = require('./notify');
+const { bjDate } = require('./bjtime');
 
 const WEEK_MS = 7 * 24 * 3600e3;
+const DAY_MS = 24 * 3600e3;
 const PRICE_FIELD_NAMES = { in: '输入', out: '输出', cacheRead: '缓存命中', cacheWrite: '缓存写入' };
 const fmtP = v => (v == null ? '—' : String(v));
 
@@ -73,7 +75,12 @@ async function runPriceAuto(deps = {}) {
     };
     const recordFailure = error => {
       const reason = String(error || 'unknown').slice(0, 160);
-      try { persist(plans, { lastResult: 'failed: ' + reason }); } catch { /* 尽力 */ }
+      try {
+        const current = loadPlans();
+        if (current.priceSource?.url === ps.url && current.priceSource.auto !== false) {
+          persist(current, { lastResult: 'failed: ' + reason });
+        }
+      } catch { /* 尽力 */ }
       // 站内通知：检查失败入消息流（导航栏铃铛可见），webhook 通道不背这个锅（不推手机）
       try { (deps.notify || notify).add({ type: 'price-error', title: '模型价格源检查失败', body: reason }); } catch { /* 尽力 */ }
       log.error && log.error('[price-auto] 价格源拉取/校验失败: %s', reason);
@@ -85,7 +92,10 @@ async function runPriceAuto(deps = {}) {
     const parsed = priceSource.parsePriceFile(fr.text);
     if (!parsed.ok) return recordFailure(parsed.error);
 
-    const diff = priceSource.diffPrices(makePricer(plans).table, parsed.models, ps.modelsSeen, parsed.names);
+    const current = loadPlans();
+    const source = current.priceSource;
+    if (source?.url !== ps.url || source.auto === false) return { skipped: true, reason: 'settings-changed' };
+    const diff = priceSource.diffPrices(makePricer(current).table, parsed.models, source.modelsSeen, parsed.names);
     const changed = diff.changes.length > 0 || diff.added.length > 0 || diff.removed.length > 0;
     const meta = {
       lastCheck: new Date(now).toISOString(),
@@ -96,10 +106,10 @@ async function runPriceAuto(deps = {}) {
       skipped: parsed.skipped,
     };
     if (changed) {
-      persist(priceSource.mergeRemoteOverrides(plans, parsed.models), meta);
+      persist(priceSource.mergeRemoteOverrides(current, parsed.models), meta);
       if (typeof deps.ensureFresh === 'function') await deps.ensureFresh(true);
     } else {
-      persist(plans, meta);
+      persist(current, meta);
     }
 
     // 通知：只在确实有差异时发。发送失败不回滚已应用的更新（lastCheck 已推进，不会重发重算）
@@ -111,7 +121,7 @@ async function runPriceAuto(deps = {}) {
         type: 'price-update', title: ev.title, body: ev.message,
         meta: { changes: diff.changes.length, added: diff.added.length, removed: diff.removed.length, updated: meta.updated },
       }); } catch { /* 尽力 */ }
-      const cfg = plans.alerts || {};
+      const cfg = current.alerts || {};
       if (cfg.enabled && cfg.webhookUrl) {
         const type = alerts.ADAPTERS[cfg.webhookType] ? cfg.webhookType : 'generic';
         const key = 'price-update|' + meta.lastCheck;
@@ -157,11 +167,16 @@ async function runPriceSupplement(deps = {}) {
       return { ok: false, error: '缺少 loadPlans/savePlans 依赖' };
     }
     const plans = loadPlans();
-    const tableKeys = new Set(Object.keys(makePricer(plans).table).map(k => String(k).trim().toLowerCase()));
+    const table = makePricer(plans).table;
     let all = [];
     try { all = deps.distinctModels ? deps.distinctModels() : history.distinctModels(); } catch { all = []; }
-    const missing = [...new Set(all.filter(m => typeof m === 'string' && m && !tableKeys.has(m.trim().toLowerCase())))];
+    const missing = [...new Set(all.filter(m => typeof m === 'string' && m && !Object.hasOwn(table, m)))];
     if (!missing.length) return { ok: true, matched: [], missed: [], skipped: 'no-missing' };
+    const recentCheck = plans.priceAuto || {};
+    if (deps.automatic && now - Date.parse(recentCheck.lastAt) < DAY_MS
+      && missing.every(model => recentCheck.missed?.includes(model))) {
+      return { ok: true, matched: [], missed: missing, skipped: 'interval' };
+    }
 
     const fr = await (deps.fetchCatalog || priceCatalog.fetchCatalog)();
     if (!fr.ok) return { ok: false, error: fr.error };
@@ -169,10 +184,15 @@ async function runPriceSupplement(deps = {}) {
     if (!cat.ok) return { ok: false, error: cat.error };
     const { matched, missed } = priceCatalog.matchCatalog(cat.byName, missing);
 
-    const fx = Number(plans.usdCnyRate) || 7.2;
+    // 网络查价期间设置可能刚被修改，合并时以最新设置和汇率为准。
+    const current = loadPlans();
+    if (deps.automatic && current.priceSource?.auto === false) return { ok: true, skipped: 'disabled' };
+    const currentTable = makePricer(current).table;
+    const fx = Number(current.usdCnyRate) || 7.2;
     const r4 = n => Math.round(n * 1e4) / 1e4; // 元/百万，4 位小数够精度且避免浮点尾噪
     const entries = {};
     for (const [model, p] of Object.entries(matched)) {
+      if (Object.hasOwn(currentTable, model)) continue;
       const e = { in: r4(p.in * fx), out: r4(p.out * fx) };
       if (p.cacheRead != null) e.cacheRead = r4(p.cacheRead * fx);
       if (p.cacheWrite != null) e.cacheWrite = r4(p.cacheWrite * fx);
@@ -186,7 +206,7 @@ async function runPriceSupplement(deps = {}) {
     };
     if (Object.keys(entries).length) {
       // 合并进覆盖表（同名整组替换，与单价源应用同一合并语义）；历史等价成本随重估自动修正
-      const next = priceSource.mergeRemoteOverrides(plans, entries);
+      const next = priceSource.mergeRemoteOverrides(current, entries);
       next.priceAuto = meta;
       savePlans(next);
       if (typeof deps.ensureFresh === 'function') await deps.ensureFresh(true);
@@ -196,7 +216,7 @@ async function runPriceSupplement(deps = {}) {
       const tail = ['已按新单价重估历史等价成本（来源：公共价格目录）'];
       const ev = { title: `💰 自动补充 ${Object.keys(entries).length} 个缺失模型单价`, message: [...lines, ...tail].join('\n'), card: [...lines, ...tail].join('\n') };
       try { (deps.notify || notify).add({ type: 'price-update', title: ev.title, body: ev.message, meta: { matched: Object.keys(entries) } }); } catch { /* 尽力 */ }
-      const cfg = plans.alerts || {};
+      const cfg = current.alerts || {};
       if (cfg.enabled && cfg.webhookUrl) {
         const type = alerts.ADAPTERS[cfg.webhookType] ? cfg.webhookType : 'generic';
         try {
@@ -206,9 +226,7 @@ async function runPriceSupplement(deps = {}) {
         }
       }
     } else {
-      const next = JSON.parse(JSON.stringify(plans));
-      next.priceAuto = meta;
-      savePlans(next);
+      savePlans({ ...current, priceAuto: meta });
     }
     return { ok: true, matched: Object.keys(entries), missed, entries };
   } catch (e) {
@@ -216,4 +234,16 @@ async function runPriceSupplement(deps = {}) {
   }
 }
 
-module.exports = { runPriceAuto, runPriceSupplement, buildNoticeBody, WEEK_MS };
+async function runPriceMaintenance(deps) {
+  const result = await runPriceAuto({ ...deps, supplement: false });
+  if (deps.loadPlans().priceSource?.auto === false) return result;
+  // 来源表仍按周核对调价。每小时检查最近用过的新模型，相同的未匹配项每天重试一次。
+  const since = bjDate(Date.now() - 7 * DAY_MS);
+  const supplement = await runPriceSupplement({
+    ...deps, automatic: true, distinctModels: deps.distinctModels || (() => history.distinctModels(since)),
+  });
+  if (!supplement.ok) (deps.log || console).error('[price-auto] 补价失败:', supplement.error);
+  return { ...result, supplement };
+}
+
+module.exports = { runPriceAuto, runPriceSupplement, runPriceMaintenance, buildNoticeBody, WEEK_MS };

@@ -7,13 +7,15 @@ const path = require('node:path');
 
 // 递归枚举 dir 下所有 .jsonl 文件（追加进 out）；目录不可读时静默返回。
 // 与 claudecode.js / workbuddy.js 的原实现逐字节一致。
-function listJsonls(dir, out) {
+const isJsonl = name => name.endsWith('.jsonl');
+
+function listJsonls(dir, out, matches = isJsonl) {
   let ents;
   try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
   for (const e of ents) {
     const p = path.join(dir, e.name);
-    if (e.isDirectory()) listJsonls(p, out);
-    else if (e.isFile() && e.name.endsWith('.jsonl')) out.push(p);
+    if (e.isDirectory()) listJsonls(p, out, matches);
+    else if (e.isFile() && matches(e.name)) out.push(p);
   }
 }
 
@@ -23,9 +25,9 @@ function listJsonls(dir, out) {
 // 返回 [{ path, mtimeMs, changed }]，按 readdir 顺序；changed=false 表示 stat 与上次
 // 采集一致（jsonl 为行追加模型 → 行集未变，调用方可复用上次解析结果，不再整读整析）。
 // statSync 失败的文件按「本轮不可见」处理（不返回，由调用方顺带清理对应解析缓存）。
-function listJsonlsCached(dir, cache) {
+function listJsonlsCached(dir, cache, matches) {
   const files = [];
-  listJsonls(dir, files);
+  listJsonls(dir, files, matches);
   const seen = new Set();
   const out = [];
   for (const p of files) {

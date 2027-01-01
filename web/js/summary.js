@@ -19,18 +19,30 @@ function recentAvg(toolKey, n = 7) {
 
 // 额度最紧的一条：三家实时额度里已用%最高的；都不可用返回 null
 function tightestQuota() {
+  if (snap.subscriptionStatus) {
+    let top = null;
+    for (const item of snap.subscriptionStatus) {
+      if (item.status !== 'live') continue;
+      for (const w of item.windows) {
+        if (!top || w.used > top.usedPercent) top = { name: item.name, usedPercent: w.used,
+          window: w.key === 'weekly' ? '周' : w.hours ? w.hours + 'h' : '短时' };
+      }
+    }
+    return top;
+  }
   const cands = [
-    ['ChatGPT', snap.chatgptQuota],
+    [snap.chatgptQuota?.provider || 'ChatGPT', snap.chatgptQuota],
+    ['ChatGPT Plus', snap.plusQuota],
     ['智谱 Coding Plan', snap.zhipuQuota],
     ['MiniMax', snap.minimaxQuota],
   ];
   let best = null;
   for (const [name, q] of cands) {
-    if (!q || !q.available) continue;
+    if (!q || !q.available || q.archived) continue;
     // 取 5h 与周窗口里更紧的那个
     for (const w of [q.fiveHour, q.weekly]) {
       if (!w || w.usedPercent == null) continue;
-      if (!best || w.usedPercent > best.usedPercent) best = { name, usedPercent: w.usedPercent, window: w === q.fiveHour ? '5h' : '周' };
+      if (!best || w.usedPercent > best.usedPercent) best = { name, usedPercent: w.usedPercent, window: w === q.weekly ? '周' : w.hours ? w.hours + 'h' : '短时' };
     }
   }
   return best;
@@ -41,10 +53,12 @@ export function renderTodaySummary() {
   if (!box || !snap) return;
   const today = todayKey();
   const t = (snap.agg.daily[today] || {}).__total;
-  const spent = t ? cny(t) : 0;
-  // 没有任何用量也没有任何额度数据：不渲染，避免新装用户看到一排「—」
-  const hasUsage = spent > 0 || (t && t.requests > 0);
-  if (!hasUsage) { box.innerHTML = ''; return; }
+  if (!t) {
+    const source = snap.readonly ? '同步的' : '本机';
+    box.innerHTML = `<div class="today-summary"><span class="ts-lead">今日暂无${source} AI 用量记录</span></div>`;
+    return;
+  }
+  const spent = cny(t);
 
   const chips = [];
 

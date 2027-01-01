@@ -4,10 +4,11 @@
 
 const DEFAULT_PRICING = {
   // 元 / 百万 tokens。cacheRead: 缓存命中输入价；
-  // cacheWrite（缓存写入价）不预填——缺省按输入价计 cache_creation（诚实口径），可被 priceOverrides 覆盖
+  // cacheWrite 有核实的公开价则明确记录，缺省按输入价计，可被 priceOverrides 覆盖。
   // 2026-10-23 按官方定价页更新：GLM 不变、新增 FlashX；MiniMax M3 永久 5 折（4.2/16.8→2.1/8.4）、
   // 新增 M3.1-Flash；DeepSeek 改分时计价（取空闲/高峰均值折算，高峰为工作日 9-12 / 14-18 点）
   // Google AI Studio 标准美元价按 7.2 折为人民币，见 config/prices.source.json。
+  'gpt-6.3-astra': { in: 57.6, out: 288, cacheRead: 2.88, cacheWrite: 72 }, // OpenAI Standard 短上下文，30 分钟缓存写入
   'gemini-4-neon': { in: 21.6, out: 108, cacheRead: 1.08 },
   'gemini-4-hydrogen': { in: 10.8, out: 54, cacheRead: 0.54 },
   'glm-5.3':        { in: 8,   out: 28,  cacheRead: 2 },

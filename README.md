@@ -1,6 +1,6 @@
 # 🎯 AI 额度看板
 
-[English](README.en.md) | 中文 | [v1.9.0 发布说明](https://github.com/YX-NAS/ai-quota-dashboard/releases/tag/v1.9.0)
+[English](README.en.md) | 中文 | [v1.9.1 发布说明](https://github.com/YX-NAS/ai-quota-dashboard/releases/tag/v1.9.1)
 
 macOS 14+（Apple Silicon）发布包内含已编译的桌面卡片。解压后运行 `./start-all.sh`（需要 Node.js ≥22.13）。桌面卡片右键菜单可开关游戏模式或添加游戏。
 
@@ -86,7 +86,7 @@ Windows 懒人一键全套（服务 + 托盘 ⚡ + 桌面卡片），双击 `sta
 
 | 用量统计（读本地记录，只读） | 数据来源 |
 |---|---|
-| ChatGPT · Codex | cc-switch 代理日志（真实 `cost_usd`） |
+| ChatGPT · Codex | Codex 会话与 cc-switch 代理日志，按来源区分等价成本与按量费用 |
 | Claude Desktop | 同上，按 app_type 自动拆分 |
 | Claude Code | `~/.claude/projects/**/*.jsonl` |
 | ZCode | `~/.zcode/cli/db/db.sqlite` |
@@ -94,13 +94,29 @@ Windows 懒人一键全套（服务 + 托盘 ⚡ + 桌面卡片），双击 `sta
 | DeepSeek Harness | `~/.dsh/sessions/**/session.v4.jsonl.zstd`（zstd 多帧会话） |
 | Antigravity IDE | `~/.gemini/antigravity/conversations/*.db`（共享库，会话数与生成记录数） |
 
-Antigravity IDE 卡片可展开查看[官方模型及套餐可用性](https://antigravity.google/docs/models?app=antigravity-ide)。Google AI Pro 出现在「套餐性价比」和「套餐统计」，默认使用[美国官网参考价](https://one.google.com/about/plans?gl=US&hl=en-US) US$19.99/月。可在「设置 → 订阅套餐」添加同名条目覆盖实付金额。统计卡展示[付费 Pro 额度规则](https://antigravity.google/docs/plans?hl=en)和本机累计活动。可在设置录入官方 `/usage` 的两组额度读数，网页与 Mac 桌面卡片显示采样时间。Antigravity 卡片按本地可读取的 Token 估算模型费用。
+Antigravity IDE 卡片可打开[官方模型及套餐可用性](https://antigravity.google/docs/models?app=antigravity-ide)，并按本地可读取的 Token 估算模型费用。
 
-| 套餐实时额度（查得到就显示，查不到就跳过） | 凭证从哪来 |
+仅在「设置 → 订阅套餐」中添加 `Google AI Pro` 并保存后，网页和 Mac 桌面组件才会显示该套餐。可填写实付月费，重新打开设置后可录入官方 `/usage` 读数。退订后删除该订阅条目并保存，套餐卡和额度录入项会隐藏，Antigravity 的本地活动统计保留。
+
+| 套餐额度（按选项核验） | 凭证从哪来 |
 |---|---|
-| ChatGPT（5h + 周） | 自动读 `~/.codex/auth.json`，或设置里手动填 |
+| ChatGPT（按实际返回窗口） | 自动读 `~/.codex/auth.json`，或设置里手动填 |
 | 智谱 Coding Plan 团队版（5h + 周） | ZCode OAuth / WorkBuddy / ZCode 配置自动发现，或手动填 |
-| MiniMax Token Plan（5h + 周） | `~/.workbuddy-ai/models.json` 自动发现，或手动填 |
+| MiniMax Token Plan（短时和周窗口） | `~/.workbuddy-ai/models.json` 自动发现，或手动填 |
+
+**多账号** 在本机「管理套餐」勾选要监控的套餐。共用目录时，切换登录后刷新即可识别。启用 Plus 独立目录时，默认登录用于 Pro，Plus 使用下列命令单独登录。新建目录可在 `config.toml` 设置 `cli_auth_credentials_store = "file"`，请只允许本人读取目录。无需向看板粘贴登录文件。
+
+```sh
+mkdir -p "$HOME/.codex-plus"
+chmod 700 "$HOME/.codex-plus"
+CODEX_HOME="$HOME/.codex-plus" codex login
+```
+
+两个账号的 Codex 用量合并展示，同名会话只统计一次。停止监控不删除使用历史。额度接口只能确认当次读数或套餐类型，取消续费后权益可能仍然有效。套餐失效、重复登录或连续三次无法核验时请查看站内通知。
+
+**OpenAI API · Pro 赠金** 在本机「赠金与流量」中独立显示。打开[官方 Credit grants](https://platform.openai.com/settings/organization/billing/credit-grants)，确认已选中关联订阅的组织。点「更新读数」，按对应行录入到账日、到期日和 Balance 的两个美元金额（左侧剩余、右侧总额）。首期可能按比例发放，详见[订阅赠金说明](https://developers.openai.com/api/docs/guides/chatgpt-api-credits)。
+
+看板按本期总额减余额计算已用金额。刷新看板会重读本机采样，不会登录官方账单。剩余 ≤10%、距到期 ≤3 天或读数超过 12 小时都会提示。切换 Plus 后仍可查看这笔 Pro 赠金。记录只保存在本机配置目录的 `pro-api-credit.json`，不含登录信息。
 
 没装的工具？零用量的卡片自动折叠成一行「未启用的工具」，查不到凭证的额度卡干脆不出现，绝不给你看假错误。
 
@@ -212,7 +228,7 @@ python3 test/verify-against-sources.py  # 独立复算今日数据，和页面�
 node 首次监听端口时 Windows 会问一次「允许访问」，点允许即可（服务只监听 127.0.0.1，勾不勾「专用网络」都不影响）。托盘 / 卡片里的中文日期按北京时间切分，与网页一致。
 
 **实时额度显示「不可用」？**
-手动填的 token 过期了。去设置里清空对应 Key（回退自动发现），ChatGPT 也可以重跑 `python3 scripts/sync-chatgpt-token.py`。这些额度接口是厂商非公开端点，接口变了看板会自动降级为仅本地统计，用量和成本不受影响。
+手动填的 token 过期了。去设置里清空对应 Key（回退自动发现），ChatGPT 留空时跟随 Codex 登录，切换账号后可点刷新。优先使用实时套餐，查不到时仅参考本次登录后 24 小时内的会话记录。实时请求失败时可显示 15 分钟内、尚未重置的 Codex 会话额度采样，采样不触发实时预警。订阅套餐中可分别配置 ChatGPT Plus 和 ChatGPT Pro 月费，月用量仍为本机账号合计。这些额度接口是厂商非公开端点，接口变了看板会自动降级为仅本地统计，用量和成本不受影响。
 
 **7788 端口被占了？**
 自动往后找空位（最多 20 个），实际地址印在启动日志里。

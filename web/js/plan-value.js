@@ -1,11 +1,11 @@
-// 套餐性价比：套餐实付月费（真实成本）vs 等价 API 消耗（按实际用到的模型 × 官方单价折算）。
+// 套餐性价比：套餐配置月费（真实成本）vs 等价 API 消耗（按实际用到的模型 × 官方单价折算）。
 // 回答两个问题：这个套餐花得值不值（性价比倍数）、还要不要继续买（购买建议）。
 // 套餐是独立实体（plans.subscriptions，按「模型名匹配」跨工具归集）：MiniMax Token Plan 的
-// 消耗 = 所有工具里 MiniMax 模型的等价成本；ChatGPT Plus = Codex 工具的 GPT 系用量。
+// 消耗 = 所有工具里 MiniMax 模型的等价成本；ChatGPT 订阅 = Codex 工具的 GPT 系用量。
 // 金额取自每日聚合的 models 明细：订阅行只落 costCny（cc-switch 旧行，等价美元折算）或
 // equivalentCny（单价表核算行）二者之一，求和即等价口径；无单价行只计次数（noPrice 提示）。
 // 无 subscriptions 配置时回退旧行为（按工具聚合：payCnyPerMonth/usdPerMonth + 工具等价）。
-import { esc, fmtCny, fmt, monthKey } from './utils.js';
+import { esc, fmtCny, fmt, monthKey, todayKey } from './utils.js';
 import { snap } from './state.js';
 import { TOOLS, GOOGLE_AI_PRO, googleAiProPrice, isGoogleAiPro } from './render-cards.js';
 
@@ -76,58 +76,66 @@ function subCard(sub, m, pm, dim, fx) {
   const rp = realPrice(sub, fx);
   if (!rp || !(rp.cny > 0)) return '';
   const E = m.cny;
-  const Eproj = m.el ? E / m.el * dim : 0;
+  const elapsed = Number(todayKey().slice(-2));
+  const Eproj = E / elapsed * dim;
   const Eprev = pm.el ? pm.cny : null;
   const usedPct = E / rp.cny * 100;
-  const adv = advice(E, Eproj, rp.cny, Eprev, m.el);
+  const adv = elapsed < 3 || m.el !== elapsed || m.noPrice
+    ? { cls: 'mid', text: '本月有记录 ' + m.el + ' 天，数据不足以判断是否值得续订。' }
+    : advice(E, Eproj, rp.cny, Eprev, m.el);
   const barCls = usedPct > 100 ? 'over' : usedPct >= 60 ? 'warn' : '';
   const scope = (sub.tools && sub.tools.length)
     ? `工具：${sub.tools.map(toolLabel).join('、')}`
     : '全部工具';
+  const accountHint = /^chatgpt\s/i.test(sub.name) ? ' · 用量合计包含本机切换过的账号' : '';
   const matchTxt = (sub.modelMatch && sub.modelMatch.length)
     ? `模型含 ${sub.modelMatch.map(esc).join(' / ')} · ${scope}`
     : scope;
   const noPriceHint = m.noPrice > 0
     ? ` · 其中 ${fmt(m.noPrice)} 次未录单价未计费（补齐价格源后自动核算）` : '';
   return `<div class="card" data-key="pv-${esc(sub.name)}">
-    <h3>${esc(sub.name)} <span class="tag cost" title="套餐真实月费（设置 → 订阅套餐 可改）">实付 ${esc(rp.src)}</span></h3>
+    <h3>${esc(sub.name)} <span class="tag cost" title="设置中填写的月费">配置月费 ${esc(rp.src)}</span></h3>
     <div class="rows">
-      <div><span class="k">本月等价</span><span>${fmtCny(E)} <span class="mut">（实付的 ${Math.min(usedPct, 999).toFixed(0)}% · ${fmt(m.requests)} 次）</span></span></div>
-      <div><span class="k">预计全月</span><span>${fmtCny(Eproj)} <span class="mut">（线性外推）· 性价比 ${(Eproj / rp.cny).toFixed(2)} 倍</span></span></div>
-      <div><span class="k">上月等价</span><span>${Eprev == null ? '<span class="mut">无数据</span>' : fmtCny(Eprev)}</span></div>
+      <div><span class="k">本月等价</span><span>${fmtCny(E)} <span class="mut">（月费的 ${usedPct.toFixed(0)}% · ${fmt(m.requests)} 次）</span></span></div>
+      <div><span class="k">预计全月</span><span>${fmtCny(Eproj)} <span class="mut">（日历日估算）· 等价比 ${(Eproj / rp.cny).toFixed(2)} 倍</span></span></div>
+      <div><span class="k">上月等价</span><span>${Eprev == null ? '<span class="mut">无数据</span>' : fmtCny(Eprev) + ' · 有记录 ' + pm.el + ' 天'}</span></div>
       <div><span class="k">回本线</span><span class="mut">${fmtCny(rp.cny / dim)}/天 × ${dim} 天</span></div>
     </div>
     <div class="bar"><i class="${barCls}" style="width:${Math.min(usedPct, 100)}%"></i></div>
-    <div class="quota-line"><span>${matchTxt}</span><span class="mut">口径：等价按量成本（元 / 百万 token 官方单价）</span></div>
+    <div class="quota-line"><span>${matchTxt}</span><span class="mut">口径：等价按量成本（元 / 百万 token 官方单价）${accountHint}</span></div>
     <div class="fresh pv-advice ${adv.cls}">💡 ${esc(adv.text)}${esc(noPriceHint)}</div>
   </div>`;
 }
 
 // 旧口径回退（无 subscriptions 配置时）：按工具聚合（payCnyPerMonth / usdPerMonth 挂在工具字段上）
 function legacyCard(tool, p, m, pm, dim, fx) {
+  const accountHint = tool.key === 'codex' ? ' · 用量合计包含本机切换过的账号' : '';
   const rp = realPrice(p, fx);
   if (!rp || !(rp.cny > 0)) return '';
   const E = m.cny;
-  const Eproj = m.el ? E / m.el * dim : 0;
+  const elapsed = Number(todayKey().slice(-2));
+  const Eproj = E / elapsed * dim;
   const Eprev = pm.el ? pm.cny : null;
   const usedPct = E / rp.cny * 100;
-  const adv = advice(E, Eproj, rp.cny, Eprev, m.el);
+  const adv = elapsed < 3 || m.el !== elapsed || m.noPrice
+    ? { cls: 'mid', text: '本月有记录 ' + m.el + ' 天，数据不足以判断是否值得续订。' }
+    : advice(E, Eproj, rp.cny, Eprev, m.el);
   const barCls = usedPct > 100 ? 'over' : usedPct >= 60 ? 'warn' : '';
   return `<div class="card" data-key="pv-${tool.key}">
-    <h3>${tool.name} <span class="tag cost" title="套餐真实月费（设置 → 套餐真实月费 可改）">实付 ${esc(rp.src)}</span></h3>
+    <h3>${tool.name} <span class="tag cost" title="套餐真实月费（设置 → 套餐真实月费 可改）">配置月费 ${esc(rp.src)}</span></h3>
     <div class="rows">
-      <div><span class="k">本月等价</span><span>${fmtCny(E)} <span class="mut">（实付的 ${Math.min(usedPct, 999).toFixed(0)}% · ${fmt(m.requests)} 次）</span></span></div>
-      <div><span class="k">预计全月</span><span>${fmtCny(Eproj)} <span class="mut">（线性外推）· 性价比 ${(Eproj / rp.cny).toFixed(2)} 倍</span></span></div>
-      <div><span class="k">上月等价</span><span>${Eprev == null ? '<span class="mut">无数据</span>' : fmtCny(Eprev)}</span></div>
+      <div><span class="k">本月等价</span><span>${fmtCny(E)} <span class="mut">（月费的 ${usedPct.toFixed(0)}% · ${fmt(m.requests)} 次）</span></span></div>
+      <div><span class="k">预计全月</span><span>${fmtCny(Eproj)} <span class="mut">（日历日估算）· 等价比 ${(Eproj / rp.cny).toFixed(2)} 倍</span></span></div>
+      <div><span class="k">上月等价</span><span>${Eprev == null ? '<span class="mut">无数据</span>' : fmtCny(Eprev) + ' · 有记录 ' + pm.el + ' 天'}</span></div>
       <div><span class="k">回本线</span><span class="mut">${fmtCny(rp.cny / dim)}/天 × ${dim} 天</span></div>
     </div>
     <div class="bar"><i class="${barCls}" style="width:${Math.min(usedPct, 100)}%"></i></div>
-    <div class="quota-line"><span>${tool.name} 全部模型 · 等价消耗 / 实付月费</span><span class="mut">口径：等价按量成本（元 / 百万 token 官方单价）</span></div>
+    <div class="quota-line"><span>${tool.name} 全部模型 · 等价消耗 / 配置月费</span><span class="mut">口径：等价按量成本（元 / 百万 token 官方单价）${accountHint}</span></div>
     <div class="fresh pv-advice ${adv.cls}">💡 ${esc(adv.text)}</div>
   </div>`;
 }
 
-// 工具月聚合（旧口径）：等价 = equivalentCny；codex 取 Plus 套餐内 subUsd × 汇率
+// 工具月聚合（旧口径）：等价 = equivalentCny；codex 取订阅内 subUsd × 汇率
 function toolMonth(toolKey, ym, fx) {
   let equivCny = 0, subUsd = 0, requests = 0, el = 0;
   for (const d of snap.agg.dailyKeys) {
@@ -147,7 +155,8 @@ export function renderPlanValue() {
   const cur = monthKey(), prev = prevMonthKey();
   const dim = daysInMonth(cur);
   const pro = googleAiProPrice();
-  const items = [`<div class="card" data-key="pv-google-ai-pro">
+  const items = [];
+  if (pro) items.push(`<div class="card" data-key="pv-google-ai-pro">
     <h3>${GOOGLE_AI_PRO} <span class="tag cost" title="${esc(pro.label)}">${esc(pro.cost)}</span></h3>
     <div class="rows">
       <div><span class="k">月费口径</span><span>${esc(pro.label)}</span></div>
@@ -155,10 +164,17 @@ export function renderPlanValue() {
       <div><span class="k">性价比</span><span class="mut">暂无法计算</span></div>
     </div>
     <div class="fresh"><a href="https://one.google.com/about/plans?gl=US&amp;hl=en-US">Google One 官方价格</a></div>
-  </div>`];
+  </div>`);
 
   const subs = Array.isArray(snap.plans.subscriptions)
-    ? snap.plans.subscriptions.filter(sub => !isGoogleAiPro(sub))
+    ? snap.plans.subscriptions.filter(sub => {
+      if (isGoogleAiPro(sub)) return false;
+      if (!snap.subscriptionStatus) return true;
+      // 多个账号的历史用量无法按一份月费折算。
+      if (/^chatgpt/i.test(sub.name.trim())) return false;
+      const id = /^minimax/i.test(sub.name.trim()) ? 'minimax' : /^智谱/.test(sub.name.trim()) ? 'zhipu' : null;
+      return !id || snap.subscriptionStatus.some(item => item.id === id && item.status === 'live');
+    })
     : [];
   if (subs.length) {
     for (const sub of subs) {
@@ -167,7 +183,7 @@ export function renderPlanValue() {
       const html = subCard(sub, m, pm, dim, fx);
       if (html) items.push(html);
     }
-  } else {
+  } else if (!snap.subscriptionStatus) {
     // 旧口径回退：套餐价挂在工具字段上，按工具的等价消耗对比
     for (const tool of TOOLS.filter(t => t.sub || t.key === 'codex')) {
       const p = (snap.plans.plans || {})[tool.key] || {};

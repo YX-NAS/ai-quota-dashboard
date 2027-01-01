@@ -1,5 +1,5 @@
 'use strict';
-// 套餐实时额度采集：MiniMax Token Plan（5h 窗口 + 周额度）
+// 套餐实时额度采集：MiniMax Token Plan（短时窗口 + 周额度）
 // 端点: https://www.minimaxi.com/v1/api/openplatform/coding_plan/remains
 // key 来源：config/plans.json 的 quotaKeys.minimax.apiKey（设置面板配置，优先），
 //           否则从 ~/.workbuddy-ai/models.json 的 MiniMax 自定义模型里取
@@ -43,31 +43,26 @@ async function collect() {
   const r = await fetchRemains(key);
   if (!r.ok) return { available: false, reason: r.reason, source: 'minimaxi.com coding_plan/remains' };
 
-  // general 通道 = 文本模型的 5h/周额度
-  const gen = (r.data.model_remains || []).find(x => x.model_name === 'general')
-    || (r.data.model_remains || [])[0];
-  if (!gen) return { available: false, reason: '无 model_remains', source: 'minimaxi.com' };
-
-  return {
-    available: true,
-    provider: 'MiniMax Token Plan MAX',
-    fiveHour: {
-      usedPercent: gen.current_interval_remaining_percent != null
-        ? 100 - gen.current_interval_remaining_percent : null,
-      remainingPercent: gen.current_interval_remaining_percent ?? null,
-      windowStart: gen.start_time, windowEnd: gen.end_time,
-      resetMsLeft: gen.remains_time,
-    },
-    weekly: {
-      usedPercent: gen.current_weekly_remaining_percent != null
-        ? 100 - gen.current_weekly_remaining_percent : null,
-      remainingPercent: gen.current_weekly_remaining_percent ?? null,
-      resetMsLeft: gen.weekly_remains_time,
-    },
-    raw: gen,
-    fetchedAt: Date.now(),
-    source: 'minimaxi.com/v1/api/openplatform/coding_plan/remains',
-  };
+  return normalizeRemains(r.data);
 }
 
-module.exports = { collect };
+function normalizeRemains(data, now = Date.now()) {
+  const lanes = Array.isArray(data?.model_remains) ? data.model_remains : [];
+  const gen = lanes.find(x => x?.model_name === 'general');
+  const windowOf = (pct, start, end, left) => {
+    if (!Number.isFinite(pct) || pct < 0 || pct > 100) return null;
+    const resetAt = Number.isFinite(end) && end > 0 ? end :
+      Number.isFinite(left) && left > 0 ? now + left : null;
+    if (resetAt && resetAt <= now) return null;
+    const hours = Number.isFinite(start) && end > start ? (end - start) / 3600_000 : null;
+    return { usedPercent: 100 - pct, remainingPercent: pct, windowStart: start, windowEnd: end,
+      hours, resetAt, resetMsLeft: resetAt ? resetAt - now : null };
+  };
+  const fiveHour = gen && windowOf(gen.current_interval_remaining_percent, gen.start_time, gen.end_time, gen.remains_time);
+  const weekly = gen && windowOf(gen.current_weekly_remaining_percent, gen.weekly_start_time, gen.weekly_end_time, gen.weekly_remains_time);
+  if (!fiveHour && !weekly) return { available: false, reason: '未返回有效的通用额度窗口', source: 'minimaxi.com' };
+  return { available: true, provider: 'MiniMax Token Plan', fiveHour, weekly, fetchedAt: now,
+    source: 'minimaxi.com/v1/api/openplatform/coding_plan/remains' };
+}
+
+module.exports = { collect, normalizeRemains };

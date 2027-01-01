@@ -23,13 +23,13 @@ set -e
 node "$DIR/scripts/deploy-pack.js" "$DIR/dist/cloud-pack"
 
 # -z 压缩：归档数 MB，跨境/透明代理链路下未压缩的批量传输易卡死（实测 8.9MB 挂起，180KB 秒过）
-rsync -az --checksum "$DIR/dist/cloud-pack/history.sqlite" "$DIR/dist/cloud-pack/vpn-state.json" "$DEST/"
-[ -f "$DIR/dist/cloud-pack/notifications.json" ] && rsync -az --checksum "$DIR/dist/cloud-pack/notifications.json" "$DEST/" || true
-# 实时额度展示快照（主端剥 raw 后的百分比/倒计时数据；无密钥无 PII）——云端额度卡回退渲染依赖
-[ -f "$DIR/dist/cloud-pack/quota-snapshot.json" ] && rsync -az --checksum "$DIR/dist/cloud-pack/quota-snapshot.json" "$DEST/" || true
-# plans.json 每次覆盖：包内是脱敏展示配置（无任何密钥，deploy-pack 机械保证），以主端为准；
-# 服务器独有的只有 auth.json（不在包内）
-rsync -az --checksum "$DIR/dist/cloud-pack/plans.json" "$DEST/"
-# marker 最后推：前面任何一步失败都不会刷新云端「上次成功同步」时刻
-rsync -az --checksum "$DIR/dist/cloud-pack/sync-marker.json" "$DEST/"
+# 连接断开后让 launchd 的下一轮有机会重试。数据传完后再更新成功标记。
+export RSYNC_RSH="${RSYNC_RSH:-ssh -o BatchMode=yes -o ConnectTimeout=12 -o ServerAliveInterval=15 -o ServerAliveCountMax=3}"
+pack="$DIR/dist/cloud-pack"
+files=("$pack/history.sqlite" "$pack/plans.json")
+for name in vpn-state.json notifications.json quota-snapshot.json; do
+  if [[ -f "$pack/$name" ]]; then files+=("$pack/$name"); fi
+done
+rsync -az --timeout=90 --checksum "${files[@]}" "$DEST/"
+rsync -az --timeout=90 --checksum "$pack/sync-marker.json" "$DEST/"
 echo "✓ 已同步到 $DEST（云服务器只读消费，下一快照周期自动生效）"

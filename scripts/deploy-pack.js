@@ -23,13 +23,19 @@ const { getJson } = require('../server/lib/http-json');
 // 纯函数（导出供测试）：summary 为 GET /api/summary 返回体；不可用的源整键省略。
 function extractQuotaSnapshot(summary, now = Date.now()) {
   const out = { generatedAt: now };
-  for (const key of ['chatgptQuota', 'minimaxQuota', 'zhipuQuota']) {
+  for (const key of ['chatgptQuota', 'plusQuota', 'minimaxQuota', 'zhipuQuota']) {
     const q = summary && summary[key];
     if (q && q.available) {
       const clone = Object.assign({}, q);
+      delete clone.accountRef;
       delete clone.raw; // PII 剥离：user_id/email 等原始响应字段不上云
       out[key] = clone;
     }
+  }
+  if (Array.isArray(summary?.subscriptionStatus)) {
+    out.subscriptionStatus = summary.subscriptionStatus.map(({ id, status, message, sampledAt, checkedAt, windows, price }) =>
+      ({ id, status, message, sampledAt, checkedAt, price,
+        windows: windows.map(({ key, used, resetAt, hours }) => ({ key, used, resetAt, hours })) }));
   }
   // network 只带 current（网络名+速率展示字段；today/month/series 云端从同步归档读，无需快照）
   const cur = summary && summary.network && summary.network.current;
@@ -62,6 +68,7 @@ function sanitizePlans(plans) {
   }
   delete next.quotaKeys; // 云端采集器自动发现无源可寻（无本地凭证目录），空模板即可
   if (next.alerts && next.alerts.webhookUrl) { removed.push('alerts.webhookUrl'); next.alerts.webhookUrl = ''; }
+  if (next.vpnPanel?.url) { removed.push('vpnPanel.url'); next.vpnPanel.url = ''; }
   return { next, removed };
 }
 

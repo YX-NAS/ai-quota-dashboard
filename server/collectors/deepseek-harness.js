@@ -12,16 +12,14 @@
 // 解码双路径：系统 zstd CLI 为多帧流主路径（Homebrew 绝对路径兜底，launchd 环境 PATH
 // 不含 /opt/homebrew/bin 也能用）；Node ≥23.8 的 zlib.zstdDecompressSync 只在帧扫描判定
 // 单帧时回退——多帧流它只解首帧且不报错，绝不用于多帧；两者皆无记 error（不抛，快照降级留痕）。
-const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const zlib = require('node:zlib');
 const { historyCutoffMs } = require('../lib/store');
+const { decompress } = require('../lib/zstd');
 
 const ROOT = path.join(os.homedir(), '.dsh', 'sessions');
 const SESSION_FILE = 'session.v4.jsonl.zstd';
-const MAX_DECOMP_BYTES = 256 * 1024 * 1024; // 单会话解压上限 256MB（超长会话文本可达数十 MB）
 
 // —— 文件发现：sessions/<proj>/<session>/file 固定两层 + 防御递归深度 4 ——
 function findSessionFiles(root, depth = 3, out = []) {
@@ -34,36 +32,6 @@ function findSessionFiles(root, depth = 3, out = []) {
     else if (e.isDirectory()) findSessionFiles(p, depth - 1, out);
   }
   return out;
-}
-
-// zstd 帧流解码（顺序即正确性优先级）：
-// ① 系统 zstd CLI：多帧拼接流全量解码——dsh 会话是「每批追加一个 zstd 帧」的格式，这是主路径。
-//    Homebrew zstd 装位置显式兜底（launchd/nohup 环境 PATH 可能不含 /opt/homebrew/bin）。
-// ② Node zlib.zstdDecompressSync：实测对多帧流只解第一帧且**不报错**（静默截断丢数据）——
-//    因此仅当帧扫描判定为单帧文件才允许走这条路；多帧且 CLI 不可用返回 null（如实 error，绝不半读）。
-const ZSTD_PATHS = ['/opt/homebrew/bin/zstd', '/usr/local/bin/zstd', '/usr/bin/zstd'];
-function countFrames(buf) {
-  let n = 0;
-  for (let i = 0; i + 4 <= buf.length; i++) {
-    if (buf[i] === 0x28 && buf[i + 1] === 0xB5 && buf[i + 2] === 0x2F && buf[i + 3] === 0xFD) n++;
-  }
-  return n;
-}
-function decompress(file) {
-  let cliErr = null;
-  for (const bin of ['zstd', ...ZSTD_PATHS]) {
-    try {
-      return execFileSync(bin, ['-dc', '--quiet', file], { maxBuffer: MAX_DECOMP_BYTES + 4096 }).toString('utf8');
-    } catch (e) { cliErr = e; } // 二进制不存在/解码失败都试下一个
-  }
-  try {
-    const buf = fs.readFileSync(file);
-    if (typeof zlib.zstdDecompressSync === 'function' && countFrames(buf) <= 1) {
-      return zlib.zstdDecompressSync(buf, { maxOutputLength: MAX_DECOMP_BYTES }).toString('utf8');
-    }
-    // 多帧但无 CLI（Node<23.8 的 zlib 也只读首帧）：拒绝截断式读取
-    return null;
-  } catch { return null; }
 }
 
 // 单文件解析（纯逻辑拆 parseText 供测试直喂明文）

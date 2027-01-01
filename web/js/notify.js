@@ -9,6 +9,7 @@ const listEl = document.getElementById('notifyList');
 const TYPE_META = {
   'price-update': { icon: '💰', label: '价格更新' },
   'price-error':  { icon: '⚠️', label: '价格源异常' },
+  'subscription': { icon: '⚠️', label: '套餐核验' },
   'quota-alert':  { icon: '📢', label: '额度预警' },
 };
 
@@ -63,11 +64,20 @@ export function initNotify() {
   document.getElementById('notifyBtn').addEventListener('click', async e => {
     e.stopPropagation();
     panel.hidden = !panel.hidden;
+    e.currentTarget.setAttribute('aria-expanded', String(!panel.hidden));
     if (!panel.hidden) refreshNotify(); // 打开时重拉一次，保证角标与列表最新
   });
   // 点面板外关闭（面板内点击不关）
+  const bell = document.getElementById('notifyBtn');
+  const closePanel = () => {
+    panel.hidden = true;
+    bell.setAttribute('aria-expanded', 'false');
+  };
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && !panel.hidden) { closePanel(); bell.focus(); }
+  });
   document.addEventListener('click', e => {
-    if (!panel.hidden && !panel.contains(e.target)) panel.hidden = true;
+    if (!panel.hidden && !panel.contains(e.target)) closePanel();
   });
   document.getElementById('notifyReadAll').addEventListener('click', async e => {
     e.stopPropagation();

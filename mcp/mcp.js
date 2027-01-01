@@ -9,12 +9,8 @@ const ROOT = path.join(__dirname, '..');
 const { version: VERSION } = require(path.join(ROOT, 'package.json'));
 const { buildSnapshot } = require(path.join(ROOT, 'server', 'lib', 'snapshot'));
 const { buildReport } = require(path.join(ROOT, 'server', 'lib', 'report'));
-const chatgptQuota = require(path.join(ROOT, 'server', 'collectors', 'chatgpt-quota'));
-const minimaxQuota = require(path.join(ROOT, 'server', 'collectors', 'minimax-quota'));
-const zhipuQuota = require(path.join(ROOT, 'server', 'collectors', 'zhipu-quota'));
 
 let snapshotCache = null;
-let quotaCache = { at: 0, chatgpt: null, minimax: null, zhipu: null };
 async function getSnapshot() {
   // 快照构建统一复用 server/lib/snapshot（与 web/API 完全同口径，消除两份手抄）。
   // MCP 调用频率低，缓存 60s 足够。原 MCP 手抄版的「特有差异」已并入统一实现：
@@ -24,13 +20,6 @@ async function getSnapshot() {
   if (snapshotCache && Date.now() - snapshotCache.builtAt < 60_000) return snapshotCache;
   snapshotCache = await buildSnapshot();
   return snapshotCache;
-}
-
-async function getQuotas() {
-  if (Date.now() - quotaCache.at < 5 * 60_000) return quotaCache;
-  const t = p => Promise.race([p, new Promise(r => setTimeout(() => r(null), 10_000))]).catch(() => null);
-  quotaCache = { at: Date.now(), chatgpt: await t(chatgptQuota.collect()), minimax: await t(minimaxQuota.collect()), zhipu: await t(zhipuQuota.collect()) };
-  return quotaCache;
 }
 
 const TOOLS_DEF = [
@@ -79,7 +68,7 @@ const TOOLS_DEF = [
   },
   {
     name: 'ai_quota_windows',
-    description: '查询各套餐账号的实时额度：ChatGPT Plus / MiniMax Token Plan / 智谱 Coding Plan 团队版的 5 小时窗口/周窗口用量百分比与重置倒计时；智谱另附等价月进度。',
+    description: '查询各套餐账号的实时额度：ChatGPT / MiniMax Token Plan / 智谱 Coding Plan 团队版的短时窗口/周窗口用量百分比与重置倒计时；智谱另附等价月进度。',
     inputSchema: { type: 'object', properties: {} },
   },
 ];
@@ -119,7 +108,7 @@ async function callTool(name, args) {
       const top = Object.entries(mset).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([m, n]) => `${m}×${n}`).join(', ');
       lines.push(`\n【${label}】${fmtInt(req)} 次 | in ${fmtTok(inT)} / out ${fmtTok(outT)} tk | ${usd > 0 ? `$${usd.toFixed(2)}（¥${cost.toFixed(2)}）` : '等价 ' + fmtCny(cost)}`);
       if (tool === 'codex' && usd > 0) {
-        lines.push(`  计费拆分: Plus 套餐(GPT系列,等价) $${subUsd.toFixed(2)} + 第三方实扣 $${payUsd.toFixed(2)}`);
+        lines.push(`  计费拆分: 订阅套餐(GPT系列,等价) $${subUsd.toFixed(2)} + 第三方实扣 $${payUsd.toFixed(2)}`);
       }
       if (top) lines.push(`  模型: ${top}`);
     }
@@ -137,7 +126,7 @@ async function callTool(name, args) {
       if (!a) continue;
       lines.push(`  ${label}: ${fmtInt(a.requests)} 次, ${fmtTok(a.inputTokens + a.outputTokens)} tk, ${fmtCny(cnyOf(a))}${a.costUsd > 0 ? `（$${a.costUsd.toFixed(2)}）` : '（等价）'}`);
       if (tool === 'codex' && (a.subUsd || a.payUsd)) {
-        lines.push(`    ├ Plus 套餐（GPT 系列）: ${fmtInt(a.subRequests || 0)} 次 · $${(a.subUsd || 0).toFixed(2)}（等价，不扣费）`);
+        lines.push(`    ├ 订阅套餐（GPT 系列）: ${fmtInt(a.subRequests || 0)} 次 · $${(a.subUsd || 0).toFixed(2)}（等价，不扣费）`);
         lines.push(`    └ 第三方实扣: ${fmtInt(a.payRequests || 0)} 次 · $${(a.payUsd || 0).toFixed(2)} ≈ ${fmtCny((a.payUsd || 0) * (snap.plans.usdCnyRate || 7.2))}`);
       }
     }
@@ -218,7 +207,7 @@ async function callTool(name, args) {
   }
 
   if (name === 'ai_quota_windows') {
-    const q = await getQuotas();
+    const q = { chatgpt: snap.chatgptQuota, minimax: snap.minimaxQuota, zhipu: snap.zhipuQuota };
     const lines = ['套餐实时额度：'];
     const fmtReset = ms => {
       if (!ms) return '';
@@ -231,16 +220,19 @@ async function callTool(name, args) {
         const w = (label, win) => win && win.usedPercent != null
           ? `${label} 窗口: 已用 ${win.usedPercent}% / 剩 ${win.remainingPercent}% ${fmtReset(win.resetMsLeft)}`
           : `${label} 窗口: 不可用`;
-        lines.push('  ' + w('5h', qd.fiveHour));
+        lines.push('  ' + w(qd.fiveHour?.hours ? qd.fiveHour.hours + 'h' : '短时', qd.fiveHour));
         lines.push('  ' + w('周', qd.weekly));
       } else {
         lines.push(`\n【${title}】${note}`);
         lines.push(`  实时额度不可用: ${(qd && qd.reason) || '未知原因'}`);
       }
     };
-    block('ChatGPT Plus', 'Codex · GPT 系列', q.chatgpt);
-    block('MiniMax Token Plan MAX', 'WorkBuddy / Codex 第三方', q.minimax);
-    block('智谱 Coding Plan 团队版', 'ZCode / Claude Code / WorkBuddy' + (q.zhipu && q.zhipu.team ? ` · ${q.zhipu.team.organizationName}` : ''), q.zhipu);
+    const cgNote = q.chatgpt?.source === 'codex-session' ? 'Codex 会话采样 ' + new Date(q.chatgpt.fetchedAt).toLocaleTimeString('zh-CN')
+      : q.chatgpt?.planSource === 'session' ? '套餐来自 Codex 会话' : 'Codex · GPT 系列';
+    if (q.chatgpt) block(q.chatgpt?.provider || 'ChatGPT', cgNote, q.chatgpt);
+    if (snap.plusQuota) block('ChatGPT Plus', snap.plusQuota.archived ? 'Codex 会话采样' : '独立目录', snap.plusQuota);
+    if (q.minimax) block('MiniMax Token Plan', 'WorkBuddy / Codex 第三方', q.minimax);
+    if (q.zhipu) block('智谱 Coding Plan 团队版', 'ZCode / Claude Code / WorkBuddy' + (q.zhipu && q.zhipu.team ? ` · ${q.zhipu.team.organizationName}` : ''), q.zhipu);
 
     // 智谱：另附等价月进度
     const zp = plans.plans.zcode || {};

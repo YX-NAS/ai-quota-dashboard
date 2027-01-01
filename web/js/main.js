@@ -15,6 +15,7 @@ import { renderNetwork } from './render-network.js';
 import { loadReport } from './report.js';
 import { initSettings } from './settings.js';
 import { renderPlanValue } from './plan-value.js';
+import { renderSubscriptions, initSubscriptions } from './subscriptions.js';
 import { initNotify, refreshNotify } from './notify.js';
 
 let days = 30;
@@ -22,7 +23,10 @@ let everLoaded = false;
 let loadSeq = 0; // 加载序号：days 切换 / 60s 轮询 / 手动刷新并发时，晚到的旧响应不得覆盖新快照
 
 // 加载失败：顶部红色横幅 + 重试；首屏还没数据时先给加载骨架
-function showError() { document.getElementById('errBanner').hidden = false; }
+function showError(message) {
+  document.getElementById('errMessage').textContent = message;
+  document.getElementById('errBanner').hidden = false;
+}
 function hideError() { document.getElementById('errBanner').hidden = true; }
 function renderSkeleton() {
   document.getElementById('kpis').innerHTML = '<div class="skeleton-line">数据构建中…</div>';
@@ -32,27 +36,37 @@ function renderSkeleton() {
 // 返回本次加载是否成功（刷新按钮据此区分「已刷新」与「快照已重建但重载失败」）
 async function load() {
   const seq = ++loadSeq;
+  let message = '无法连接看板服务，数据可能已过期';
   try {
-    const r = await fetch('/api/summary?days=' + days);
+    const r = await fetch('/api/summary?days=' + Math.max(62, days), { signal: AbortSignal.timeout(30_000) });
     // v1.7 云端部署：会话过期/未登录 → 跳登录页（本地无鉴权模式永远不会走到这）
     if (r.status === 401) { location.replace('/login'); return false; }
-    if (!r.ok) throw new Error('HTTP ' + r.status);
+    message = '读取看板数据失败（HTTP ' + r.status + '）';
+    if (!r.ok) throw new Error(message);
+    message = '看板返回的数据无法解析';
     const j = await r.json();
     if (seq !== loadSeq) return false; // 已有更新的加载在途/完成：过期响应静默丢弃（不覆盖 snap，不触发 everLoaded / 错误横幅）
+    const reportChanged = everLoaded && snap?.builtAt !== j.builtAt;
+    j.detailDays = days;
+    j.coveredDays = Math.max(62, days);
     setSnap(j);
+    message = '已读取数据，页面显示失败';
+    render();
     everLoaded = true;
     hideError();
-    render();
+    if (reportChanged) loadReport({ background: true });
     return true;
-  } catch {
+  } catch (error) {
     if (seq !== loadSeq) return false; // 过期请求的失败同样静默，避免旧错误盖掉新状态
     if (!everLoaded) renderSkeleton();
-    showError();
+    if (error.name === 'TimeoutError') message = '读取看板数据超时，稍后自动重试';
+    showError(message);
+    console.error('[看板]', message, error);
     return false;
   }
 }
 
-// ---------- 云端展示端陈旧横幅：主端同步断供超阈值时直说（数据可读只是旧，非错误态） ----------
+// ---------- 同步或后台采集延迟时保留上次数据并显示时间 ----------
 function renderStaleBanner() {
   const el = document.getElementById('staleBanner');
   if (!el) return;
@@ -62,6 +76,9 @@ function renderStaleBanner() {
     const when = new Date(st.syncedAt).toLocaleString('zh-CN');
     el.innerHTML = `⚠️ 云端数据已 <b>${st.ageHours} 小时</b>未更新（最后一次成功同步：${when}）。`
       + '本页是主机的只读展示端——请检查采集主机是否开机在线、其定时云同步是否在运行（scripts/cloud-sync.sh）。';
+  } else if (Date.now() - snap.builtAt > 150_000) {
+    el.hidden = false;
+    el.textContent = '快照更新延迟，正在显示 ' + new Date(snap.builtAt).toLocaleTimeString('zh-CN') + ' 的数据。';
   } else {
     el.hidden = true;
     el.innerHTML = '';
@@ -70,11 +87,14 @@ function renderStaleBanner() {
 
 function render() {
   document.getElementById('updatedAt').textContent = '更新于 ' + new Date(snap.builtAt).toLocaleTimeString('zh-CN');
+  refreshBtn.title = snap.readonly ? '重新读取主机已同步的数据' : '立即重新采集本机数据';
   renderOnboard();
   renderStaleBanner();
   renderGoalBanner();
   renderTodaySummary();
+  document.getElementById('instanceMode').textContent = snap.readonly ? '主端同步 · 只读' : '本机采集';
   renderKpis();
+  renderSubscriptions();
   renderCards();
   renderPlanValue();
   renderQuotaCards();
@@ -114,7 +134,12 @@ document.getElementById('daySeg').addEventListener('click', e => {
   if (e.target.dataset.d) {
     days = Number(e.target.dataset.d);
     document.querySelectorAll('#daySeg button').forEach(b => b.classList.toggle('on', b === e.target));
-    load();
+    if (snap?.coveredDays >= days) {
+      snap.detailDays = days;
+      renderDetail();
+    } else {
+      load();
+    }
   }
 });
 
@@ -132,10 +157,12 @@ refreshBtn.addEventListener('click', async () => {
   const oldText = refreshBtn.textContent;
   refreshBtn.textContent = '⟳ 刷新中…';
   try {
-    const r = await fetch('/api/refresh', { method: 'POST' }); // POST-only：配合服务端防跨站驱动（CSRF）
+    const r = await fetch('/api/refresh', { method: 'POST', signal: AbortSignal.timeout(45_000) });
+    if (r.status === 401) { location.replace('/login'); return; }
     if (!r.ok) throw new Error('HTTP ' + r.status);
     const ok = await load();
-    toast(ok ? '已刷新' : '快照已重建，但数据加载失败（60s 内自动重试）');
+    refreshNotify();
+    toast(ok ? (snap.readonly ? '已重新读取同步数据' : '已刷新') : '数据加载失败，稍后自动重试');
   } catch (e) {
     toast('刷新失败：' + e.message);
   } finally {
@@ -145,7 +172,36 @@ refreshBtn.addEventListener('click', async () => {
 });
 
 // 设置面板保存 / 单价在线应用后通过 loadFn 重拉快照（见 settings.js）
+const creditDlg = document.getElementById('creditDlg');
+const creditForm = document.getElementById('creditForm');
+const creditErr = document.getElementById('creditErr');
+document.getElementById('quotaCards').addEventListener('click', e => {
+  if (!e.target.closest('[data-edit-credit]')) return;
+  creditErr.hidden = true;
+  for (const input of creditForm.querySelectorAll('input')) input.value = snap.proApiCredit?.[input.name] ?? '';
+  creditDlg.showModal();
+});
+document.getElementById('creditCancel').onclick = () => creditDlg.close();
+creditForm.onsubmit = async e => {
+  e.preventDefault();
+  const btn = creditForm.querySelector('[type=submit]');
+  btn.disabled = true;
+  try {
+    const r = await fetch('/api/pro-api-credit', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(Object.fromEntries(new FormData(creditForm))),
+    });
+    if (!r.ok) throw new Error((await r.json()).error || '保存失败');
+    creditDlg.close();
+    await load();
+  } catch (error) {
+    creditErr.textContent = error.message;
+    creditErr.hidden = false;
+  } finally { btn.disabled = false; }
+};
+
 initSettings(load);
+initSubscriptions(load);
 
 // 站内通知中心：铃铛/消息卡片面板（角标与列表随 60s 轮询同步）
 initNotify();
@@ -153,4 +209,7 @@ initNotify();
 load();
 loadReport();
 refreshNotify();
-setInterval(() => { load(); refreshNotify(); }, 60_000);
+setInterval(() => {
+  if (!refreshBtn.disabled) load();
+  refreshNotify();
+}, 30_000);

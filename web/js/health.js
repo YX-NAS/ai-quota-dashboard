@@ -18,7 +18,9 @@ const COLLECTORS = [
 
 // 额度 / 计费 / 网络源：只有成/败，没有行数概念
 const REMOTE = [
-  ['chatgptQuota', 'ChatGPT 额度'],
+  ['chatgptQuota', 'ChatGPT 默认账号'],
+  ['plusQuota', 'ChatGPT Plus 独立账号'],
+  ['subscriptionMonitor', '套餐核验记录'],
   ['zhipuQuota', '智谱 Coding Plan 额度'],
   ['minimaxQuota', 'MiniMax 额度'],
   ['apiBilling', '各服务商余额'],
@@ -84,18 +86,46 @@ export function renderHealth() {
     </tr>`);
   }
   for (const [key, name] of REMOTE) {
-    // 远程源只有在「本轮有记录」时才列出：既没成功也没报错 = 未配置，列出来只是噪音
-    const hasErr = !!errs[key];
-    if (!hasErr && !(snap[key] && snap[key].available)) continue;
+    const data = key === 'networkTraffic' ? snap.network : snap[key];
+    if (!errs[key] && !data) continue;
+    let problem = errs[key] || '';
+    if (snap.readonly && snap.subscriptionStatus && ['chatgptQuota', 'plusQuota', 'minimaxQuota', 'zhipuQuota'].includes(key)) continue;
+    let detail = '已获取';
+    if (!problem && key === 'apiBilling') {
+      const balances = Object.values(data).filter(d => typeof d?.available === 'boolean' && !d.notConfigured);
+      const checks = [...Object.values(data.keyChecks || {}), ...(data.zhipuExtraKeys || []).filter(d => !d.linkedProvider)].filter(k => k.checked);
+      if (!balances.length && !checks.length) continue;
+      const failed = balances.filter(d => !d.available).length + checks.filter(k => !k.ok).length;
+      detail = '余额 ' + balances.length + ' 项 · 密钥 ' + checks.length + ' 项';
+      if (failed) problem = failed + ' 项未通过，请查看按量统计';
+    } else if (!problem && key === 'networkTraffic') {
+      problem = data.error || (!data.current ? '未取得当前网络' : '');
+    } else if (!problem) {
+      const managed = snap.subscriptionStatus && ['chatgptQuota', 'plusQuota', 'minimaxQuota', 'zhipuQuota'].includes(key);
+      if (data.notConfigured && !managed) continue;
+      if (data.archived) problem = '仅有采样记录';
+      else if (!data.available) problem = data.notConfigured ? '尚未连接' : '暂无法获取，请核对登录或配置';
+      if (problem) detail = '—';
+    }
     total++;
-    if (!hasErr) okCount++;
+    if (!problem) okCount++;
     rows.push(`<tr>
       <td>${name}</td>
-      <td>${okMark(!hasErr)}</td>
-      <td class="h-num">${snap[key] && snap[key].available ? '已获取' : '—'}</td>
+      <td>${problem ? '<span class="h-bad">待核验</span>' : okMark(true)}</td>
+      <td class="h-num">${detail}</td>
       <td class="h-num">—</td>
-      <td class="h-err">${hasErr ? escText(errs[key]) : ''}</td>
+      <td class="h-err">${escText(problem)}</td>
     </tr>`);
+  }
+
+  if (snap.readonly && snap.subscriptionStatus) {
+    for (const item of snap.subscriptionStatus) {
+      const ok = item.status === 'sample' && item.windows.length > 0 && item.message === '主端同步';
+      total++;
+      if (ok) okCount++;
+      rows.push(`<tr><td>${escText(item.name)}</td><td>${ok ? '主端同步' : '<span class="h-bad">待核验</span>'}</td>
+        <td class="h-num">${item.windows.length} 个窗口</td><td>—</td><td>${ok ? '' : escText(item.message)}</td></tr>`);
+    }
   }
 
   // 云同步（只读展示端）：本机模式下 syncStale 恒 null，不显示这一行
@@ -108,7 +138,7 @@ export function renderHealth() {
       <td>${ss.active ? '<span class="h-bad">断供</span>' : '<span class="h-ok">正常</span>'}</td>
       <td class="h-num">${ss.ageHours} 小时前</td>
       <td class="h-num">—</td>
-      <td class="h-err">${ss.active ? '主端超过 12 小时未成功同步' : ''}</td>
+      <td class="h-err">${ss.active ? '主端超过 30 分钟未成功同步' : ''}</td>
     </tr>`);
   }
 
@@ -118,7 +148,7 @@ export function renderHealth() {
     <details class="health glass"${wasOpen === null ? (bad > 0 ? ' open' : '') : (wasOpen ? ' open' : '')}>
       <summary>
         <b>数据健康</b>
-        <span class="h-sum ${bad ? 'h-bad' : 'h-ok'}">${bad ? bad + ' 个数据源异常' : '全部正常'}</span>
+        <span class="h-sum ${bad ? 'h-bad' : 'h-ok'}">${bad ? bad + ' 个来源待核验' : '全部正常'}</span>
         <span class="h-dim">· 本轮构建于 ${builtAt}</span>
       </summary>
       <div class="table-wrap"><table class="h-table">

@@ -26,27 +26,11 @@ export function isGoogleAiPro(sub) {
 export function googleAiProPrice() {
   const subs = snap.plans.subscriptions;
   const sub = Array.isArray(subs) ? subs.find(isGoogleAiPro) : undefined;
-  if (sub?.payCnyPerMonth > 0) return { cost: `¥${sub.payCnyPerMonth}/月`, label: '配置月费' };
-  if (sub?.usdPerMonth > 0) return { cost: `$${sub.usdPerMonth}/月`, label: '配置月费' };
+  if (!sub) return null;
+  if (sub.payCnyPerMonth > 0) return { cost: `¥${sub.payCnyPerMonth}/月`, label: '配置月费' };
+  if (sub.usdPerMonth > 0) return { cost: `$${sub.usdPerMonth}/月`, label: '配置月费' };
   return { cost: '$19.99/月', label: '美国官网参考价' };
 }
-
-const ANTIGRAVITY_MODELS = [
-  ['Gemini 4 Neon', 'Pro¹ / Ultra / Enterprise'],
-  ['Gemini 4 Carbon', 'Pro¹ / Ultra / Enterprise'],
-  ['Gemini 4 Argon', 'Pro¹ / Ultra / Enterprise', true],
-  ['Gemini 4 Hydrogen', '所有套餐'],
-  ['Orchestrator', 'Pro¹ / Ultra / Enterprise（固定组合）'],
-  ['Gemini 3.8 Flash', '所有套餐', true],
-  ['Gemini 3.7 Flash', 'Enterprise'],
-  ['Gemini 3.6 Flash', 'Enterprise'],
-  ['Gemini 3.1 Pro', 'Enterprise'],
-  ['Claude Sonnet 5.5 (Thinking)', '付费 Pro / Ultra / Enterprise'],
-  ['Claude Opus 5.5 (Thinking)', '付费 Pro / Ultra / Enterprise'],
-  ['Claude Sonnet 4.6 (Thinking)', 'Free / Plus / Pro', true],
-  ['Claude Opus 4.6 (Thinking)', 'Free / Plus / Pro', true],
-  ['GPT-OSS 120B', 'Free / Plus / Pro / Ultra', true],
-];
 
 function antigravityCosts(usage) {
   const today = todayKey();
@@ -81,21 +65,13 @@ function antigravityCard() {
     ? `<div><span class="k">本地会话</span><span>${fmt(usage.conversations)} 个</span></div>
        <div><span class="k">生成记录</span><span>${fmt(usage.generations)} 条</span></div>`
     : `<div><span class="mut">${snap.readonly ? '当前实例为只读展示端' : error ? '本地统计暂不可用' : '未找到本地会话目录'}</span></div>`;
-  const models = ANTIGRAVITY_MODELS.map(([model, plans, retiring]) =>
-    `<li>${esc(model)} <span class="mut">· ${esc(plans)}${retiring ? ' · 官方计划 2026-11-30 下线' : ''}</span></li>`
-  ).join('');
   return `<div class="card" data-key="${key}">
     <h3><span class="tool-dot" style="background:${color}"></span>${name}</h3>
     <div class="rows">${counts}</div>
     ${usage ? '<div class="fresh">本地累计 · Antigravity 客户端共享会话库</div>' : ''}
     ${error ? `<div class="fresh err">${esc(error)}</div>` : ''}
     ${antigravityCosts(usage)}
-    <details data-antigravity-models>
-      <summary>支持的模型（按套餐）</summary>
-      <ul>${models}</ul>
-      <p class="mut">¹ 付费 Pro 或符合资格的设备试用。</p>
-      <a href="https://antigravity.google/docs/models?app=antigravity-ide">Google 官方模型清单</a> <small class="mut">（核对于 2026-11-28）</small>
-    </details>
+    <a href="https://antigravity.google/docs/models?app=antigravity-ide">查看 Google 官方模型清单</a>
   </div>`;
 }
 
@@ -137,9 +113,38 @@ function vpnQuotaBody(v) {
 function planCostBadge(toolKey) {
   const p = (snap.plans.plans || {})[toolKey] || {};
   const rate = snap.plans.usdCnyRate || 7.2;
+  if (toolKey === 'codex' && p.payCnyPerMonth) return { cost: '¥' + p.payCnyPerMonth + '/月', tip: '配置月费' };
   if (p.usdPerMonth) return { cost: '$' + p.usdPerMonth + '/月', tip: '≈¥' + (p.usdPerMonth * rate).toFixed(2) + '/月（汇率 ' + rate + '）' };
   if (p.cnyPerMonth) return { cost: '¥' + p.cnyPerMonth + '/月', tip: '' };
   return { cost: '', tip: '' };
+}
+
+function proCreditCard(g) {
+  const card = {
+    name: 'OpenAI API · Pro 赠金', live: false, note: '关联的 API 组织 · 独立于 Codex 额度',
+    fresh: '<a href="https://platform.openai.com/settings/organization/billing/credit-grants" target="_blank" rel="noopener noreferrer">官方账单 ↗</a> ' +
+      '<button type="button" class="btn" data-edit-credit>更新读数</button>',
+  };
+  if (!g || g.error) {
+    card.body = '<div class="quota-line">' + (g ? '本机记录读取失败' : '请按 Credit grants 账单录入本期赠金') + '</div>';
+    return card;
+  }
+  const expired = g.daysLeft < 0;
+  const status = expired ? '已到期，待核对新账期' : g.daysLeft === 0 ? '今日到期，请核对' :
+    g.remainingUsd === 0 ? '已用完' : g.daysLeft <= 3 ? '即将到期' :
+    g.usedPercent >= 90 ? '余额偏低' : '';
+  const pct = g.usedPercent.toFixed(2);
+  const stamp = new Date(g.sampledAt).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
+  card.body = `<div class="rows">
+    <div><span class="k">${expired || g.stale || !g.daysLeft ? '上次余额' : '剩余额度'}</span><strong>$${g.remainingUsd.toFixed(2)}</strong></div>
+    <div><span class="k">已用 / 总额</span><span>$${g.usedUsd.toFixed(2)} / $${g.totalUsd.toFixed(2)}</span></div>
+    <div><span class="k">到期日</span><span>${esc(g.expires)}</span></div>
+  </div>
+  <div class="bar"><i class="${g.usedPercent >= 90 ? 'over' : g.usedPercent >= 75 ? 'warn' : ''}" style="width:${pct}%"></i></div>
+  <div class="quota-line"><span>已用 ${pct}%</span><span class="mut">${stamp} 采样</span></div>`;
+  const warnings = [status, g.stale && !expired && '超过 12 小时未更新'].filter(Boolean);
+  if (warnings.length) card.body += `<div class="fresh"><span class="err">${warnings.join(' · ')}</span></div>`;
+  return card;
 }
 
 export function renderQuotaCards() {
@@ -147,7 +152,7 @@ export function renderQuotaCards() {
 
   const pro = googleAiProPrice();
   const usage = snap.antigravityUsage;
-  items.push({
+  if (pro) items.push({
     name: GOOGLE_AI_PRO,
     live: false,
     note: 'Antigravity IDE · 付费 Pro',
@@ -167,33 +172,42 @@ export function renderQuotaCards() {
   });
 
   const cgq = snap.chatgptQuota;
-  const cgMode = quotaCardMode(cgq, 'chatgpt');
+  const cgName = cgq?.provider || 'ChatGPT';
+  const cgSource = cgq?.planSource === 'session' ? '套餐来自最近的 Codex 会话' : '';
+  const cgMode = snap.subscriptionStatus ? 'skip' : quotaCardMode(cgq, 'chatgpt');
   if (cgMode === 'ok') {
     items.push({
-      name: cgq.provider || 'ChatGPT Plus',
+      name: cgName,
+      live: !cgq.archived,
       note: 'Codex · GPT 系列',
       ...planCostBadge('codex'),
       body: quotaBar('5 小时窗口', cgq.fiveHour && cgq.fiveHour.usedPercent, cgq.fiveHour && cgq.fiveHour.resetMsLeft)
           + quotaBar('周窗口', cgq.weekly && cgq.weekly.usedPercent, cgq.weekly && cgq.weekly.resetMsLeft),
-      fresh: (cgq.archived ? '主端同步 · ' : '实时 · ') + new Date(cgq.fetchedAt).toLocaleTimeString('zh-CN'),
+      fresh: (cgq.source === 'codex-session' ? 'Codex 会话采样 · ' :
+        cgq.archived ? '主端同步 · ' : cgSource ? cgSource + ' · 实时额度 · ' : '实时 · ') +
+        new Date(cgq.fetchedAt).toLocaleTimeString('zh-CN'),
     });
   } else if (cgMode === 'error') {
-    items.push({ name: 'ChatGPT Plus', note: 'Codex · GPT 系列', ...planCostBadge('codex'), body: quotaFailureHtml(cgq && cgq.reason), fresh: '' });
+    items.push({ name: cgName, live: false, note: 'Codex · GPT 系列', ...planCostBadge('codex'), body: quotaFailureHtml(cgq && cgq.reason), fresh: cgSource });
+  }
+
+  if (snap.proApiCredit || (snap.proApiCredit === null && cgName === 'ChatGPT Pro')) {
+    items.push(proCreditCard(snap.proApiCredit));
   }
 
   const mmq = snap.minimaxQuota;
-  const mmMode = quotaCardMode(mmq, 'minimax');
+  const mmMode = snap.subscriptionStatus ? 'skip' : quotaCardMode(mmq, 'minimax');
   if (mmMode === 'ok') {
     items.push({
       name: mmq.provider || 'MiniMax Token Plan',
       note: 'ZCode / WorkBuddy / Codex · MiniMax 模型',
       ...planCostBadge('workbuddy'),
-      body: quotaBar('5 小时窗口', mmq.fiveHour && mmq.fiveHour.usedPercent, mmq.fiveHour && mmq.fiveHour.resetMsLeft)
+      body: quotaBar(mmq.fiveHour?.hours ? mmq.fiveHour.hours + ' 小时窗口' : '短时窗口', mmq.fiveHour && mmq.fiveHour.usedPercent, mmq.fiveHour && mmq.fiveHour.resetMsLeft)
           + quotaBar('周窗口', mmq.weekly && mmq.weekly.usedPercent, mmq.weekly && mmq.weekly.resetMsLeft),
       fresh: (mmq.archived ? '主端同步 · ' : '实时 · ') + new Date(mmq.fetchedAt).toLocaleTimeString('zh-CN'),
     });
   } else if (mmMode === 'error') {
-    items.push({ name: 'MiniMax Token Plan MAX', note: 'ZCode / WorkBuddy / Codex · MiniMax 模型', ...planCostBadge('workbuddy'), body: quotaFailureHtml(mmq && mmq.reason), fresh: '' });
+    items.push({ name: 'MiniMax Token Plan', note: 'ZCode / WorkBuddy / Codex · MiniMax 模型', ...planCostBadge('workbuddy'), body: quotaFailureHtml(mmq && mmq.reason), fresh: '' });
   }
 
   // VPN 流量包卡（订阅计量，独立于 AI 额度体系）：未配置订阅地址时 quotaCardMode 回退 skip 不渲染
@@ -486,7 +500,13 @@ export function renderCards() {
 
     // 额度：套餐配置 vs 实测
     let quotaHtml = '';
-    if (t.sub) {
+    const managed = Array.isArray(snap.subscriptionStatus);
+    const mini = t.key === 'workbuddy' && /minimax/i.test(p.plan);
+    if (managed && t.key === 'codex') {
+      quotaHtml = '<div class="quota-line">用量合并统计，分账号额度见「我的套餐」</div>';
+    } else if (mini) {
+      quotaHtml = '<div class="quota-line">按服务商的窗口用量计算额度</div>';
+    } else if (t.sub) {
       const limit = p.cnyPerMonth;
       if (limit) {
         const pct = Math.min(monthCny / limit * 100, 999);
@@ -498,8 +518,11 @@ export function renderCards() {
       }
     } else {
       const q = snap.chatgptQuota;
-      if (t.key === 'codex' && q && q.available) {
-        quotaHtml = `<div class="quota-line"><span>ChatGPT 实时额度已获取</span><span class="mut">${new Date(q.fetchedAt).toLocaleTimeString('zh-CN')}</span></div>`;
+      if (t.key === 'codex') {
+        const status = q?.source === 'codex-session' ? 'Codex 会话采样' : q?.archived ? '主端同步' : 'ChatGPT 实时额度';
+        quotaHtml = q?.available
+          ? `<div class="quota-line"><span>${status}</span><span class="mut">${new Date(q.fetchedAt).toLocaleTimeString('zh-CN')}</span></div>`
+          : '<div class="quota-line"><span>ChatGPT 实时额度暂不可用</span></div>';
       } else {
         quotaHtml = `<div class="quota-line"><span>额度未配置 · 按量计费</span></div>`;
       }
@@ -507,20 +530,20 @@ export function renderCards() {
 
     let costLine;
     if (t.key === 'codex') {
-      // 两段计费：GPT 系列 = Plus 套餐等价；第三方 = 真实按量。
+      // 两段计费：GPT 系列 = 订阅等价（当月可能切换账号）；第三方 = 真实按量。
       // 主金额 = costCny（cc-switch 实扣口径，含旧订阅等价）+ equivalentCny（会话源按单价表核算的等价）
       const subUsd = month.subUsd || 0, payUsd = month.payUsd || 0;
       const subReq = month.subRequests || 0, payReq = month.payRequests || 0;
       costLine = `${fmtCny(month.costCny + month.equivalentCny)}<br>
-        <span style="font-size:12px"><span class="tag sub-pay" title="Plus 套餐内等价折算，不额外扣费">Plus 套餐</span> ${subReq} 次 · $${subUsd.toFixed(2)}</span><br>
+        <span style="font-size:12px"><span class="tag sub-pay" title="本月所有 Codex 账号的订阅等价合计，不额外扣费">订阅套餐</span> ${subReq} 次 · $${subUsd.toFixed(2)}</span><br>
         <span style="font-size:12px"><span class="tag">第三方实扣</span> ${payReq} 次 · <b>$${payUsd.toFixed(2)}</b> ≈ ${fmtCny(payUsd * fx)}</span>`;
-    } else if (t.key === 'claudeDesktop') {
-      costLine = `${fmtCny(month.costCny)} <span class="mut">($${month.costUsd.toFixed(2)} × ${fx})</span>`;
+    } else if (!t.sub) {
+      costLine = `${fmtCny(cny(month))} <span class="mut">($${month.costUsd.toFixed(2)} × ${fx})</span>`;
     } else {
-      costLine = `${fmtCny(month.equivalentCny)} <span class="tag sub-pay" title="订阅制 · 等价按量成本，非实际扣费">订阅制 · 非扣费</span>`;
+      costLine = `${fmtCny(cny(month))} <span class="tag sub-pay">含等价成本</span>`;
     }
 
-    const planLine = (p.plan || t.planName)
+    const planLine = managed && (mini || t.key === 'codex') ? '' : (p.plan || t.planName)
       ? `<div><span class="k">套餐</span><span class="mut" style="font-size:12px">${esc(p.plan || t.planName || '')}</span></div>`
       : '';
     // 昨日同期（昨日此刻之前）该工具的请求与费用
@@ -531,7 +554,7 @@ export function renderCards() {
     const cErr = snap.collectorErrors[(t.key === 'claudeDesktop' || t.key === 'codex') ? 'ccswitch' : t.key];
 
     return `<div class="card" data-key="${t.key}">
-      <h3><span class="tool-dot" style="background:${t.color}"></span>${t.name} ${t.sub ? '<span class="tag sub-pay">套餐</span>' : '<span class="tag">按量</span>'}</h3>
+      <h3><span class="tool-dot" style="background:${t.color}"></span>${t.name} ${t.key === 'codex' ? '<span class="tag">多来源</span>' : ''}</h3>
       <div class="rows">
         ${planLine}
         <div><span class="k">今日</span><span>${fmt(today.requests)} 次 · ${tok(today.inputTokens + today.outputTokens)} tk${yToolPart}</span></div>
@@ -554,7 +577,6 @@ export function renderCards() {
   // 卡片网格里只放真正的卡片（auto-fit 才能折叠空轨道、让剩余卡片拉伸铺满）；
   // 折叠条/提示条放独立容器 #cardsAux，整行显示
   const cards = document.getElementById('cards');
-  const modelsOpen = cards.querySelector('[data-antigravity-models]')?.open;
   cards.innerHTML =
     TOOLS.filter(t => rowStatOf(t.key) && !hiddenSet.has(t.key)).map(buildCard).join('')
     + (hiddenSet.has(ANTIGRAVITY_CARD.key) ? '' : antigravityCard())
@@ -567,7 +589,5 @@ export function renderCards() {
     safeSet(idleToolsKey, idleExpanded ? '0' : '1');
     renderCards();
   });
-  const modelDetails = cards.querySelector('[data-antigravity-models]');
-  if (modelDetails && modelsOpen) modelDetails.open = true;
   applyCardOrder('cards');
 }

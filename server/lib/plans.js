@@ -165,6 +165,10 @@ function applyQuotaKeysUpdate(current, incoming) {
 function applyPlansUpdate(current, body) {
   const next = JSON.parse(JSON.stringify(current || {}));
   const num = v => Number(v);
+  if (Array.isArray(body?.trackedPlans) && body.trackedPlans.every(id => ['plus', 'pro', 'minimax', 'zhipu'].includes(id))) {
+    next.trackedPlans = [...new Set(body.trackedPlans)];
+  }
+  if (typeof body?.separatePlus === 'boolean') next.separatePlus = body.separatePlus;
 
   // 官方 /usage 的人工采样值，单位是剩余百分比。
   if (body && body.antigravityQuota && typeof body.antigravityQuota === 'object') {
@@ -337,6 +341,10 @@ function load() {
     cache = JSON.parse(JSON.stringify(TEMPLATE));
     save(cache); // 首次生成模板
     return cache;
+  }
+  // 旧启动脚本生成的快照会把账号固定在启动时。只忽略带脚本标记的副本，保留手填项。
+  if (String(cache.quotaKeys?.chatgpt?.note || '').startsWith('auth.json 快照')) {
+    cache.quotaKeys.chatgpt = { accessToken: '' };
   }
   // 补齐新增 key（保留已有自定义值）
   for (const [k, v] of Object.entries(TEMPLATE)) {

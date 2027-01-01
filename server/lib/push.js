@@ -35,6 +35,7 @@ const WINDOW_LABELS = { fiveHour: '5h', weekly: '周' };
 const PROVIDERS = [
   { id: 'zhipu', field: 'zhipuQuota' },
   { id: 'chatgpt', field: 'chatgptQuota' },
+  { id: 'plus', field: 'plusQuota' },
   { id: 'minimax', field: 'minimaxQuota' },
 ];
 
@@ -72,11 +73,12 @@ function buildDigest(snapshot, plans, now = Date.now()) {
   const quota = [];
   for (const p of PROVIDERS) {
     const q = snap[p.field];
-    if (!q || !q.available) continue;
+    if (!q || !q.available || q.archived) continue;
     const parts = [];
     for (const w of ['fiveHour', 'weekly']) {
-      const pct = Number((q[w] || {}).usedPercent);
-      if (Number.isFinite(pct)) parts.push(`${WINDOW_LABELS[w]} ${Math.round(pct)}%`);
+      const pct = q[w]?.usedPercent;
+      const label = p.id === 'minimax' && w === 'fiveHour' ? (q[w]?.hours ? q[w].hours + 'h' : '短时') : WINDOW_LABELS[w];
+      if (Number.isFinite(pct)) parts.push(`${label} ${Math.round(pct)}%`);
     }
     if (parts.length) quota.push(`· ${q.provider || p.id}：${parts.join(' / ')}`);
   }

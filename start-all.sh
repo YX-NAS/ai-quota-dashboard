@@ -11,11 +11,6 @@ if [ -z "$NODE" ]; then
   exit 1
 fi
 
-# 1) 同步 ChatGPT token 快照（codex 会定期刷新 auth.json，启动时同步一次保证额度可用）
-if [ -f "$HOME/.codex/auth.json" ]; then
-  python3 "$DIR/scripts/sync-chatgpt-token.py" 2>/dev/null || echo "token 同步跳过（auth.json 不可读，沿用快照）"
-fi
-
 # 2) 看板服务（HTTP 探活判断，比 pgrep 可靠：进程僵死/退出中也算未运行）
 # 探活统一走 /api/health 且校验响应指纹 {"ok":true,…}：该端点不触发快照全量构建，冷启动也能秒回。
 # v1.8.3 双实例根因修复——旧版只信 config/.port 单端口：.port 一旦漂移（旧实例仍占默认端口、

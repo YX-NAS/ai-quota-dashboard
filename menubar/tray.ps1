@@ -155,10 +155,13 @@ function Update-State {
 
   # 套餐实时额度
   $qs = @()
-  foreach ($key in 'chatgptQuota', 'minimaxQuota', 'zhipuQuota') {
+  foreach ($key in 'chatgptQuota', 'plusQuota', 'minimaxQuota', 'zhipuQuota') {
     $q = $s.$key
     if ($null -eq $q -or -not $q.available) { continue }
+    $window = '5h'
+    if ($key -eq 'minimaxQuota') { $window = if ($q.fiveHour.hours) { "$($q.fiveHour.hours)h" } else { '短时' } }
     $qs += @{
+      window = $window
       provider = [string]$q.provider
       u5 = $q.fiveHour.usedPercent; r5 = $q.fiveHour.resetMsLeft
       u7 = $q.weekly.usedPercent;  r7 = $q.weekly.resetMsLeft
@@ -209,8 +212,12 @@ function Update-Tray {
     $tip = '⚡ {0} · {1} 次' -f (Format-Cny $st.cny), $st.req
     if ($st.goalCny -gt 0) { $tip += ' · 目标{0:N0}%' -f $st.goalPct }
     $max5 = $null
-    foreach ($q in $st.quotas) { if ($null -ne $q.u5 -and ($null -eq $max5 -or [int]$q.u5 -gt $max5)) { $max5 = [int]$q.u5 } }
-    if ($null -ne $max5) { $tip += ' · 5h {0}%' -f $max5 }
+    foreach ($q in $st.quotas) {
+      foreach ($value in @($q.u5, $q.u7)) {
+        if ($null -ne $value -and ($null -eq $max5 -or [int]$value -gt $max5)) { $max5 = [int]$value }
+      }
+    }
+    if ($null -ne $max5) { $tip += ' · 已用 {0}%' -f $max5 }
     $script:Tray.Text = $tip
   }
   Rebuild-Menu
@@ -292,12 +299,14 @@ function Rebuild-Menu {
     [void]$menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
     [void]$menu.Items.Add((New-Mi '📶 套餐实时额度' $cyan $true $false $null))
     foreach ($q in $st.quotas) {
-      if ($null -eq $q.u5) { continue }
+      if ($null -eq $q.u5 -and $null -eq $q.u7) { continue }
       $pct = [int]$q.u5
       if ($null -ne $q.u7 -and [int]$q.u7 -gt $pct) { $pct = [int]$q.u7 }
       $qc = $green; if ($pct -gt 85) { $qc = $red } elseif ($pct -gt 60) { $qc = $yellow }
-      $w = -1; if ($null -ne $q.u7) { $w = [int]$q.u7 }
-      [void]$menu.Items.Add((New-Mi ('  {0}  5h {1,3}% {2} ｜ 周 {3,3}% {4}' -f $q.provider, [int]$q.u5, (Format-Reset $q.r5), $w, (Format-Reset $q.r7)) $qc $true $true $null))
+      $parts = @()
+      if ($null -ne $q.u5) { $parts += ('{0} {1}% {2}' -f $q.window, [int]$q.u5, (Format-Reset $q.r5)) }
+      if ($null -ne $q.u7) { $parts += ('周 {0}% {1}' -f [int]$q.u7, (Format-Reset $q.r7)) }
+      [void]$menu.Items.Add((New-Mi ('  {0}  {1}' -f $q.provider, ($parts -join ' ｜ ')) $qc $true $true $null))
     }
   }
 

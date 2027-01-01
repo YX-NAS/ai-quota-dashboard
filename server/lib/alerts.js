@@ -22,6 +22,7 @@ const WINDOW_LABELS = { fiveHour: '5h', weekly: '周' };
 const PROVIDERS = [
   { id: 'zhipu', field: 'zhipuQuota' },
   { id: 'chatgpt', field: 'chatgptQuota' },
+  { id: 'plus', field: 'plusQuota' },
   { id: 'minimax', field: 'minimaxQuota' },
 ];
 const BUCKET_MS = 300e3; // 5 分钟桶：resetMsLeft 兜底 key 的量化粒度
@@ -169,7 +170,7 @@ function evaluate(snapshot, plans, now = Date.now()) {
         percent: Math.round(pct),
         resetAt: resetAtMs, // 兜底场景如实给 null（generic data 不造假）
         severity: pct >= 95 ? 'critical' : 'warning',
-        title: `⚠️ ${provider} ${WINDOW_LABELS[winId]}窗口已用 ${Math.round(pct)}%`,
+        title: `⚠️ ${provider} ${winId === 'fiveHour' && p.id === 'minimax' ? (win.hours ? win.hours + 'h' : '短时') : WINDOW_LABELS[winId]}窗口已用 ${Math.round(pct)}%`,
         message: resetGuess != null ? resetMessage(resetGuess, now) : '',
         // 卡片数据：剩余百分比三家都有；绝对值仅智谱提供（token/点数），其余 null
         remainingPercent: Number.isFinite(Number(win.remainingPercent)) ? Math.round(Number(win.remainingPercent)) : null,

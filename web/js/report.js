@@ -79,22 +79,25 @@ function renderReport() {
 }
 
 let reportSeq = 0; // 请求序号：快速切换周期/类型时并发多个 fetch，晚到的旧响应不得覆盖新状态
-export async function loadReport() {
+export async function loadReport({ background = false } = {}) {
   const seq = ++reportSeq;
   const box = document.getElementById('reportBody');
   reportState.error = false;
-  reportState.data = null;
-  box.innerHTML = '<div class="skeleton-line">报表生成中…</div>';
-  document.getElementById('reportTitle').textContent = '';
+  if (!background) {
+    reportState.data = null;
+    box.innerHTML = '<div class="skeleton-line">报表生成中…</div>';
+    document.getElementById('reportTitle').textContent = '';
+  }
   document.getElementById('reportNext').disabled = reportState.offset <= 0;
   try {
-    const r = await fetch('/api/report?type=' + reportState.type + '&offset=' + reportState.offset);
+    const r = await fetch('/api/report?type=' + reportState.type + '&offset=' + reportState.offset,
+      { signal: AbortSignal.timeout(30_000) });
     const j = await r.json().catch(() => null);
     if (!r.ok || !j || !j.ok) throw new Error('HTTP ' + r.status);
     if (seq !== reportSeq) return; // 已有更新的请求在途：丢弃过期响应
     reportState.data = j;
   } catch {
-    if (seq !== reportSeq) return;
+    if (seq !== reportSeq || (background && reportState.data)) return;
     reportState.error = true;
   }
   renderReport();

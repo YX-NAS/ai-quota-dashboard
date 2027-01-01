@@ -439,10 +439,12 @@ const BASELINE_VENDORS = ['zhipu', 'deepseek', 'bailian', 'moonshot'];
 
 let cache = { at: 0, value: null };
 
-async function collect() {
+async function collect(tracked) {
   const now = Date.now();
-  if (cache.value && now - cache.at < CACHE_TTL) return cache.value;
-  const providers = zcodeProviders.load();
+  const filter = Array.isArray(tracked) ? tracked.join(',') : null;
+  if (cache.value && cache.filter === filter && now - cache.at < CACHE_TTL) return cache.value;
+  const providers = zcodeProviders.load().filter(p => p.billingKind !== 'subscription' ||
+    !Array.isArray(tracked) || tracked.includes(p.vendor));
   // 需要查余额的服务商 = 基线 ∪ ZCode 里出现的按量服务商（去重）；key 探测覆盖全部 provider
   const want = new Set(BASELINE_VENDORS);
   for (const p of providers) if (p.billingKind === 'payg' && p.vendor && MONEY_BALANCE[p.vendor]) want.add(p.vendor);
@@ -476,7 +478,7 @@ async function collect() {
       .then(r => { volcengine = r || { available: false, reason: '采集超时（9s）', source: 'ark.cn-beijing.volces.com' }; }),
   ]);
   const value = { ...balances, volcengine, zhipuExtraKeys, providers: zcodeProviders.publicView(providers), keyChecks, vendors: [...want], fetchedAt: now };
-  cache = { at: now, value };
+  cache = { at: now, value, filter };
   return value;
 }
 

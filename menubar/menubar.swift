@@ -4,13 +4,11 @@
 import Cocoa
 import Foundation
 
-// 看板端口发现：① 环境变量 AI_QUOTA_PORT ② 仓库根 config/.port（bundlePath 上跳两级）③ 默认 7788，启动读一次后缓存
+// 看板端口发现：环境变量 AI_QUOTA_PORT、仓库根 config/.port、默认 7788，取数时重新读取。
 // 运行前提：app 需留在仓库内（AIQuota.app 就在 menubar/ 下，上跳两级即仓库根）。
 // 把 app 拷去 /Applications 等仓库外位置后，../../config/.port 不存在，自动回退默认 7788；
 // 端口非 7788 时请用环境变量 AI_QUOTA_PORT 显式指定。
 func serverPort() -> Int {
-    enum PortCache { static var port = 0 }
-    if PortCache.port > 0 { return PortCache.port }
     var port = 0
     if let s = ProcessInfo.processInfo.environment["AI_QUOTA_PORT"] { port = Int(s) ?? 0 }
     if port <= 0 {
@@ -19,8 +17,7 @@ func serverPort() -> Int {
             port = Int(s.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
         }
     }
-    PortCache.port = port > 0 ? port : 7788
-    return PortCache.port
+    return (1...65535).contains(port) ? port : 7788
 }
 
 // ---------- 数据模型 ----------
@@ -94,7 +91,7 @@ func fetchDayUsage(_ date: String, completion: @escaping (DayFetchResult?, Strin
                 URL(string: "http://localhost:\(serverPort())/api/summary?days=8")!]
     func attempt(_ i: Int, lastErr: String?) {
         guard i < urls.count else { DispatchQueue.main.async { completion(nil, lastErr) }; return }
-        let req = URLRequest(url: urls[i], timeoutInterval: 10)
+        let req = URLRequest(url: urls[i], timeoutInterval: 25)
         URLSession.shared.dataTask(with: req) { data, _, err in
             if err == nil, let d = data, let r = parseSummary(d, date: date) {
                 DispatchQueue.main.async { completion(r, nil) }
@@ -175,6 +172,7 @@ struct QuotaWindow {
     var resetMsLeft: Double?   // 重置倒计时
 }
 struct PlanQuota {
+    var shortWindow = "5h"
     var provider = ""
     var fiveHour = QuotaWindow()
     var weekly = QuotaWindow()
@@ -187,16 +185,20 @@ func fetchQuotas(completion: @escaping ([PlanQuota]) -> Void) {
         var out: [PlanQuota] = []
         if let d = data,
            let obj = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] {
-            for key in ["chatgptQuota", "minimaxQuota", "zhipuQuota"] {
+            for key in ["chatgptQuota", "plusQuota", "minimaxQuota", "zhipuQuota"] {
                 guard let q = obj[key] as? [String: Any], (q["available"] as? Bool) == true else { continue }
                 var pq = PlanQuota()
                 pq.provider = (q["provider"] as? String) ?? key
+                if q["archived"] as? Bool == true { pq.provider += " · 采样" }
                 if let fh = q["fiveHour"] as? [String: Any] {
-                    pq.fiveHour = QuotaWindow(usedPercent: fh["usedPercent"] as? Int,
+                    if key == "minimaxQuota" {
+                        pq.shortWindow = (fh["hours"] as? NSNumber).map { $0.stringValue + "h" } ?? "短时"
+                    }
+                    pq.fiveHour = QuotaWindow(usedPercent: (fh["usedPercent"] as? NSNumber)?.intValue,
                                               resetMsLeft: fh["resetMsLeft"] as? Double)
                 }
                 if let wk = q["weekly"] as? [String: Any] {
-                    pq.weekly = QuotaWindow(usedPercent: wk["usedPercent"] as? Int,
+                    pq.weekly = QuotaWindow(usedPercent: (wk["usedPercent"] as? NSNumber)?.intValue,
                                             resetMsLeft: wk["resetMsLeft"] as? Double)
                 }
                 out.append(pq)
@@ -326,7 +328,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusItem.button?.font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular)
         rebuildMenu()
         refresh(nil)
-        timer = Timer.scheduledTimer(withTimeInterval: 300, repeats: true) { [weak self] _ in
+        timer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
             self?.refresh(nil)
         }
         // 刘海屏菜单栏图标过多时，后注册的状态图标会被整块移出屏幕（isVisible 仍为 true），
@@ -465,9 +467,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 let gc: NSColor = goalPct >= 100 ? barPink : goalPct >= 75 ? barOrange : barLime
                 text.append(barSegment(goalPct >= 100 ? " 💸" : String(format: " ·%.0f%%", goalPct), gc, font: font))
             }
-            if let tightest = planQuotas.compactMap({ $0.fiveHour.usedPercent }).max() {
+            if let tightest = planQuotas.flatMap({ [$0.fiveHour.usedPercent, $0.weekly.usedPercent] }).compactMap({ $0 }).max() {
                 let qc: NSColor = tightest > 85 ? barHigh : tightest > 60 ? barMid : barSky
-                text.append(barSegment(" ·5h\(tightest)%", qc, font: font))
+                text.append(barSegment(" ·已用\(tightest)%", qc, font: font))
             }
         }
         btn.attributedTitle = text
@@ -560,11 +562,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             menu.addItem(.separator())
             infoItem("📶 套餐实时额度", color: c.cyan, bold: true, mono: false)
             for q in planQuotas {
-                if let u5 = q.fiveHour.usedPercent {
-                    // 按最紧的窗口选色：绿(<60) 黄(60-85) 红(>85)，自适应亮暗
-                    let pct = max(u5, q.weekly.usedPercent ?? 0)
+                if let pct = [q.fiveHour.usedPercent, q.weekly.usedPercent].compactMap({ $0 }).max() {
                     let color: NSColor = pct > 85 ? c.tierHigh : pct > 60 ? c.tierMid : c.tierGood
-                    let m = NSMenuItem(title: String(format: "  %@  5h %d%% %@ ｜ 周 %d%% %@", q.provider, u5, fmtReset(q.fiveHour.resetMsLeft), q.weekly.usedPercent ?? -1, fmtReset(q.weekly.resetMsLeft)), action: nil, keyEquivalent: "")
+                    let parts = [(q.shortWindow, q.fiveHour), ("周", q.weekly)].compactMap { label, w in
+                        w.usedPercent.map { "\(label) \($0)% \(fmtReset(w.resetMsLeft))" }
+                    }
+                    let m = NSMenuItem(title: "  " + q.provider + "  " + parts.joined(separator: " ｜ "), action: nil, keyEquivalent: "")
                     m.attributedTitle = NSAttributedString(string: m.title, attributes: [
                         .font: NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .semibold),
                         .foregroundColor: color,

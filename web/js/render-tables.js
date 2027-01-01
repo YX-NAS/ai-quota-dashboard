@@ -1,6 +1,6 @@
 // 数据表渲染：KPI / 今日模型排行 / 项目统计 / API 维度费用 / 模型分类费用 / 趋势图 / 每日明细 + CSV/JSON 导出
 import { esc, fmt, fmtCny, tok, cny, todayKey, monthKey, weekStartKey, download, csvRow, ymd } from './utils.js';
-import { snap, toolDay } from './state.js';
+import { snap, toolDay, detailKeys } from './state.js';
 import { cmpDelta } from './goal.js';
 import { TOOLS, BILLING_META, modelChipsHtml } from './render-cards.js';
 import { applyCardOrder, foldModelChips } from './ui.js';
@@ -286,7 +286,9 @@ export function renderModelCosts() {
 }
 
 export function renderChart() {
-  const daysList = snap.agg.dailyKeys.slice(-30);
+  const end = Date.parse(todayKey());
+  const daysList = Array.from({ length: 30 }, (_, i) => new Date(end - (29 - i) * 86400e3).toISOString().slice(0, 10));
+  document.getElementById('chartCoverage').textContent = daysList.filter(d => snap.agg.daily[d]).length + ' / 30 天有记录';
   const hasAnyData = daysList.some(d => { const t = snap.agg.daily[d]; return t && t.__total && cny(t.__total) > 0; });
   if (!hasAnyData) {
     document.getElementById('chartBox').innerHTML = '<div class="mut" style="padding:28px 0;text-align:center">暂无成本数据 —— 开始使用 AI 工具后，这里会出现每日成本趋势</div>';
@@ -332,7 +334,7 @@ export function renderChart() {
 export function renderDetail() {
   const today = todayKey();
   let html = `<tr><th>日期</th>${TOOLS.map(t => `<th>${t.name}<br><span style="font-weight:400">次数 / tokens / ¥</span></th>`).join('')}</tr>`;
-  const list = [...snap.agg.dailyKeys].reverse();
+  const list = detailKeys();
   for (const d of list) {
     html += `<tr${d === today ? ' class="today"' : ''}><td>${d}${d === today ? ' ·今' : ''}</td>`;
     for (const t of TOOLS) {
@@ -360,8 +362,8 @@ export function renderKpis() {
       return s;
     }, { requests: 0, inputTokens: 0, outputTokens: 0, costUsd: 0, costCny: 0, equivalentCny: 0 });
   };
-  const todayAgg = dayTotal(today) || { requests: 0, inputTokens: 0, outputTokens: 0, costCny: 0, equivalentCny: 0 };
-  const todayCny = cny(todayAgg);
+  const todayAgg = dayTotal(today);
+  const todayCny = todayAgg && cny(todayAgg);
   let monthCny = 0, weekCny = 0;
   const wk = weekStartKey();
   for (const d of snap.agg.dailyKeys) {
@@ -369,12 +371,12 @@ export function renderKpis() {
     if (d >= wk) weekCny += cny(dayTotal(d) || 0);
   }
 
-  const ySame = (snap.cmp && snap.cmp.yesterdaySameTime.total) || null;
-  const yFull = (snap.cmp && snap.cmp.yesterdayFull.total) || null;
+  const ySame = todayAgg && snap.cmp?.yesterdaySameTime?.total;
+  const requestDelta = ySame ? todayAgg.requests - ySame.requests : 0;
   document.getElementById('kpis').innerHTML = `
-    <div class="kpi"><div class="l">今日请求</div><div class="v">${fmt(todayAgg.requests)}${ySame ? ` <span class="d ${todayAgg.requests >= ySame.requests ? 'up' : 'down'}">${todayAgg.requests >= ySame.requests ? '↑' : '↓'}${Math.abs(todayAgg.requests - ySame.requests)}</span>` : ''}</div></div>
-    <div class="kpi"><div class="l">今日 tokens</div><div class="v">${tok(todayAgg.inputTokens + todayAgg.outputTokens)}</div></div>
-    <div class="kpi hero"><div class="l">今日成本（含等价）</div><div class="v">${fmtCny(todayCny)}</div>${cmpDelta(todayCny, ySame && ySame.cny)}</div>
+    <div class="kpi"><div class="l">今日请求</div><div class="v">${todayAgg ? fmt(todayAgg.requests) : '—'}${ySame ? ` <span class="d ${requestDelta >= 0 ? 'up' : 'down'}">${requestDelta >= 0 ? '↑' : '↓'}${Math.abs(requestDelta)}</span>` : ''}</div></div>
+    <div class="kpi"><div class="l">今日 tokens</div><div class="v">${todayAgg ? tok(todayAgg.inputTokens + todayAgg.outputTokens) : '—'}</div></div>
+    <div class="kpi hero"><div class="l">今日成本（含等价）</div><div class="v">${todayAgg ? fmtCny(todayCny) : '—'}</div>${cmpDelta(todayCny, ySame?.cny)}</div>
     <div class="kpi"><div class="l">本周累计（含等价）</div><div class="v">${fmtCny(weekCny)}</div></div>
     <div class="kpi"><div class="l">本月累计（含等价）</div><div class="v">${fmtCny(monthCny)}</div></div>`;
 }
@@ -383,7 +385,7 @@ function exportDetailCsv() {
   const head = ['日期'];
   for (const t of TOOLS) head.push(t.name + ' 次数', t.name + ' tokens', t.name + ' 费用(¥)');
   const lines = [csvRow(head)];
-  for (const d of [...snap.agg.dailyKeys].reverse()) {
+  for (const d of detailKeys()) {
     const row = [d];
     for (const t of TOOLS) {
       const a = toolDay(d, t.key);
@@ -409,7 +411,10 @@ function exportModelsCsv() {
 }
 
 function exportJson() {
-  download(`ai-quota-export-${ymd()}.json`, JSON.stringify(snap, null, 2), 'application/json');
+  const dailyKeys = detailKeys().reverse();
+  const daily = Object.fromEntries(dailyKeys.map(d => [d, snap.agg.daily[d]]));
+  const data = { ...snap, agg: { ...snap.agg, daily, dailyKeys } };
+  download(`ai-quota-export-${ymd()}.json`, JSON.stringify(data, null, 2), 'application/json');
 }
 
 export { exportDetailCsv, exportModelsCsv, exportJson };

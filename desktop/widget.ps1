@@ -138,12 +138,15 @@ function Update-Data {
 
   # 套餐实时额度
   $qs = @()
-  $shorts = @{ chatgptQuota = 'ChatGPT'; minimaxQuota = 'MiniMax'; zhipuQuota = '智谱' }
-  foreach ($key in 'chatgptQuota', 'minimaxQuota', 'zhipuQuota') {
+  $shorts = @{ chatgptQuota = 'ChatGPT'; plusQuota = 'Plus'; minimaxQuota = 'MiniMax'; zhipuQuota = '智谱' }
+  foreach ($key in 'chatgptQuota', 'plusQuota', 'minimaxQuota', 'zhipuQuota') {
     $q = $s.$key
     if ($null -eq $q -or -not $q.available) { continue }
+    $window = '5h'
+    if ($key -eq 'minimaxQuota') { $window = if ($q.fiveHour.hours) { "$($q.fiveHour.hours)h" } else { '短时' } }
     $qs += @{
-      short = $shorts[$key]; provider = [string]$q.provider
+      window = $window
+      short = $(if ($key -eq 'chatgptQuota' -and $q.provider) { $q.provider -replace '^ChatGPT ', '' } else { $shorts[$key] }); provider = [string]$q.provider
       u5 = $q.fiveHour.usedPercent; r5 = $q.fiveHour.resetMsLeft
       u7 = $q.weekly.usedPercent;  r7 = $q.weekly.resetMsLeft
     }
@@ -259,10 +262,17 @@ function Build-Layout {
     Add-Text $pad 56.0 $cw ('{0} 次 · {1} tokens' -f $script:W.req, (Format-Tok $script:W.tok)) 'Segoe UI' 8.5 'r' $script:C2 'l' $false
     $y = 74.0
     if ($script:W.quotas.Count -gt 0) {
-      $line = '5h  '
+      $line = '已用  '
       $tight = 0
       foreach ($q in $script:W.quotas) {
-        $u = '—'; if ($null -ne $q.u5) { $u = "$([int]$q.u5)%"; if ([int]$q.u5 -gt $tight) { $tight = [int]$q.u5 } }
+        $u = '—'
+        foreach ($value in @($q.u5, $q.u7)) {
+          if ($null -ne $value -and ($u -eq '—' -or [int]$value -gt $peak)) {
+            $peak = [int]$value
+            $u = "$peak%"
+            if ($peak -gt $tight) { $tight = $peak }
+          }
+        }
         $line += ('{0} {1} · ' -f $q.short, $u)
       }
       $line = $line.TrimEnd(' ', '·')
@@ -289,7 +299,7 @@ function Build-Layout {
   foreach ($q in $script:W.quotas) {
     Add-Text $pad $y $cw $q.short 'Segoe UI' 9.0 'b' $script:C2 'l' $false
     $y += 14.0
-    foreach ($pair in @(@('5h', $q.u5, $q.r5), @('周', $q.u7, $q.r7))) {
+    foreach ($pair in @(@($q.window, $q.u5, $q.r5), @('周', $q.u7, $q.r7))) {
       $label = $pair[0]; $u = $pair[1]; $r = $pair[2]
       $val = '—'
       $vc = $script:C3

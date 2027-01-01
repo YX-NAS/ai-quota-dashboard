@@ -82,7 +82,7 @@ Launch at login (Windows): `Win+R` → `shell:startup` → drop a shortcut to `s
 
 | Usage collectors (local, read-only) | Data source |
 |---|---|
-| ChatGPT · Codex | cc-switch proxy logs (actual `cost_usd`) |
+| ChatGPT · Codex | Codex sessions and cc-switch proxy logs, split into equivalent costs and metered charges |
 | Claude Desktop | same logs, split by app_type |
 | Claude Code | `~/.claude/projects/**/*.jsonl` |
 | ZCode | `~/.zcode/cli/db/db.sqlite` |
@@ -90,13 +90,17 @@ Launch at login (Windows): `Win+R` → `shell:startup` → drop a shortcut to `s
 | DeepSeek Harness | `~/.dsh/sessions/**/session.v4.jsonl.zstd` (multi-frame zstd) |
 | Antigravity IDE | `~/.gemini/antigravity/conversations/*.db` (shared store, conversation and generation-record counts) |
 
-The Antigravity IDE card lists [official models and plan availability](https://antigravity.google/docs/models?app=antigravity-ide). Google AI Pro appears in Plan Value and Plan Statistics with a [US list price](https://one.google.com/about/plans?gl=US&hl=en-US) of US$19.99/month. Add a subscription named Google AI Pro in Settings to use your actual monthly price. The statistics card shows [paid Pro quota rules](https://antigravity.google/docs/plans?hl=en) and cumulative local activity. Enter the official `/usage` readings in Settings to show a timestamped quota snapshot on the web and macOS cards. The Antigravity card estimates API-equivalent costs from available local token records. [v1.9.0 release notes](https://github.com/YX-NAS/ai-quota-dashboard/releases/tag/v1.9.0)
+The Antigravity IDE card links to [official models and plan availability](https://antigravity.google/docs/models?app=antigravity-ide) and estimates API-equivalent costs from available local token records.
+
+The web dashboard and macOS widget show Google AI Pro only when you add and save a subscription named `Google AI Pro` in Settings. You can enter the monthly price and reopen Settings to record the official `/usage` readings. Removing the subscription hides the plan cards and quota inputs while preserving local Antigravity activity. [v1.9.0 release notes](https://github.com/YX-NAS/ai-quota-dashboard/releases/tag/v1.9.0)
 
 | Real-time plan quotas (best-effort) | Credentials |
 |---|---|
 | ChatGPT (5h + weekly) | auto-read from `~/.codex/auth.json`, or set in Settings |
 | Zhipu (GLM) Coding Plan, team edition (5h + weekly) | auto-discovered from ZCode OAuth / WorkBuddy / ZCode config, or set manually |
-| MiniMax Token Plan (5h + weekly) | auto-discovered from `~/.workbuddy-ai/models.json`, or set manually |
+| MiniMax Token Plan (short and weekly windows) | auto-discovered from `~/.workbuddy-ai/models.json`, or set manually |
+
+Use the local plan manager to select subscriptions. To monitor two Codex accounts, keep Pro in the default profile and sign in to Plus using `CODEX_HOME="$HOME/.codex-plus" codex login` after creating that private directory. Use file-based credential storage in the separate profile. Quota availability does not confirm renewal. The Pro API grant is a separate, manually sampled local reading.
 
 A tool you don't use? Zero-usage cards collapse into a single "idle tools" row, and quota cards without credentials never render — no fake error cards, ever.
 
@@ -208,7 +212,7 @@ Almost certainly macOS TCC. Grant Full Disk Access to your terminal app (or node
 Windows asks once when node starts listening. Allow it — the server binds to `127.0.0.1` only, so the network-profile checkboxes don't matter. Dates in the tray / widget split by Beijing time, same as the web UI.
 
 **Real-time quota shows "unavailable"?**
-An expired manually-set token, most likely. Clear the key in Settings (falls back to auto-discovery), or re-run `python3 scripts/sync-chatgpt-token.py` for ChatGPT. These endpoints are undocumented vendor APIs; when they change, the dashboard degrades to local stats only.
+An expired manually-set token, most likely. Leave the key blank in Settings to follow the current Codex login. Refresh after switching accounts. If the live plan is unavailable, only session records from the last 24 hours since login are considered. When the live request fails, unexpired Codex window samples up to 15 minutes old can be displayed without triggering real-time alerts. Monthly usage includes all local accounts. These endpoints are undocumented vendor APIs; when they change, the dashboard degrades to local stats only.
 
 **Port 7788 taken?**
 It automatically tries the next 20 ports; the actual URL is in the startup log.

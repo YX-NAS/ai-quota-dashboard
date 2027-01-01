@@ -20,15 +20,6 @@ if ($major -lt 22) {
   exit 1
 }
 
-# ---------- 2) 同步 ChatGPT token 快照（可选，codex 会定期刷新 auth.json） ----------
-$authJson = Join-Path $env:USERPROFILE '.codex\auth.json'
-if (Test-Path $authJson) {
-  $py = Get-Command python -ErrorAction SilentlyContinue
-  if ($py) {
-    try { & $py.Source (Join-Path $Root 'scripts\sync-chatgpt-token.py') 2>$null } catch { }
-  }
-}
-
 # ---------- 3) 看板服务 ----------
 # 探活统一走 /api/health：该端点不触发快照全量构建，冷启动也能秒回，
 # 避免 / 路径在冷启动期超时 → 误判未运行 → 拉起双实例互写 .port
