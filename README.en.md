@@ -1,6 +1,6 @@
 # 🎯 AI Quota Dashboard
 
-[English](README.en.md) | [中文](README.md)
+[English](README.en.md) | [中文](README.md) | [v1.9.2 release notes](https://github.com/YX-NAS/ai-quota-dashboard/releases/tag/v1.9.2)
 
 The macOS 14+ Apple Silicon release archive includes a built desktop widget. Run `./start-all.sh` after extracting it with Node.js ≥22.13 installed. The widget menu includes Game Mode and a command for adding games.
 
@@ -102,7 +102,9 @@ The web dashboard and macOS widget show Google AI Pro only when you add and save
 
 Use the local plan manager to select subscriptions. To monitor two Codex accounts, keep Pro in the default profile and sign in to Plus using `CODEX_HOME="$HOME/.codex-plus" codex login` after creating that private directory. Use file-based credential storage in the separate profile. Quota availability does not confirm renewal. The Pro API grant is a separate, manually sampled local reading.
 
-A tool you don't use? Zero-usage cards collapse into a single "idle tools" row, and quota cards without credentials never render — no fake error cards, ever.
+To exclude a metered provider such as Zhipu, add `"disabledBillingVendors": ["zhipu"]` at the top level of your local `config/plans.json` and refresh. This stops balance queries and key checks while keeping historical usage, cost totals and sign-ins in other tools. Remove the provider from the list to resume monitoring. Manage subscription quotas separately in the plan manager.
+
+Zero-usage cards collapse into a single row of idle tools.
 
 > DeepSeek Harness sessions are **multi-frame zstd**: they need the system `zstd` binary (macOS: `brew install zstd`). Node ≥23.8's built-in zlib decodes single frames only — on multi-frame streams it silently returns the first frame, so the collector always prefers the CLI and reports an error instead of under-counting when it is missing.
 

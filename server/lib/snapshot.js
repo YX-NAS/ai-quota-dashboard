@@ -117,6 +117,11 @@ async function buildSnapshot() {
   const cmp = compareYesterday(rows, pricer);
   const vendors = vendorAggregate(rows, pricer); // API 按量计费：按服务商的今日/本月用量与费用（纯计算，恒有）
   const apiUsage = apiAggregate(rows, pricer);   // API 维度：每把 API（provider）一桶 + 模型明细（今日/本月）
+  const disabledBilling = Array.isArray(plans.disabledBillingVendors) ? plans.disabledBillingVendors : [];
+  // 去掉账号级明细，保留历史及按模型、工具汇总的成本。
+  for (const [key, bucket] of Object.entries(apiUsage)) {
+    if (disabledBilling.includes(bucket.vendor)) delete apiUsage[key];
+  }
   const modelUsage = modelAggregate(rows, pricer);     // 今日模型排行：跨工具按模型归集（今日/本月）
   const projectUsage = projectAggregate(rows, pricer); // 项目统计：今日占比/费用 + 全窗口累计总量（纯计算，恒有）
 
@@ -198,7 +203,7 @@ async function buildSnapshot() {
     ['plusQuota', { collect: () => chatgptQuota.collect(cs.secondaryPlan, plusHome) }, !!plusHome && enabled('plus')],
     ['minimaxQuota', minimaxQuota, enabled('minimax')],
     ['zhipuQuota', zhipuQuota, enabled('zhipu')],
-    ['apiBilling', { collect: () => apiBilling.collect(tracked) }],
+    ['apiBilling', { collect: () => apiBilling.collect(tracked, disabledBilling) }],
     ['vpnQuota', vpnQuota],
   ].filter(([, , active]) => active !== false);
   const quotaData = {};

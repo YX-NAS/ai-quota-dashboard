@@ -2391,6 +2391,25 @@ t('预算节：工具 cnyPerMonth 配置时出现（月报直接比月额度）'
     alerts: { enabled: false, webhookType: 'generic', webhookUrl: IHOOK, thresholds: { fiveHour: 85, weekly: 85, dailyGoalPct: 100 }, cooldownMinutes: 60 },
   });
 
+  await ta('按量账户：排除智谱后跳过基线余额、额外密钥和自动发现，刷新时不复用旧名单', async () => {
+    const billing = require('../server/collectors/api-billing');
+    const providers = require('../server/lib/zcode-providers');
+    const original = providers.load;
+    providers.load = () => ['zhipu', 'other'].map(vendor => ({ vendor, providerId: vendor + '-test', billingKind: 'payg' }));
+    try {
+      const disabled = ['zhipu', 'bailian', 'moonshot', 'deepseek', 'volcengine'];
+      const first = await billing.collect([], disabled);
+      assert.deepEqual(first.providers.map(p => p.vendor), ['other']);
+      assert.deepEqual(Object.keys(first.keyChecks), ['other-test']);
+      assert.ok(!('zhipu' in first) && !('zhipuExtraKeys' in first) && !first.vendors.includes('zhipu'));
+      const second = await billing.collect([], [...disabled, 'other']);
+      assert.deepEqual(second.providers, []);
+      assert.deepEqual(second.keyChecks, {});
+    } finally {
+      providers.load = original;
+    }
+  });
+
   await ta('buildSnapshot：形状齐全（builtAt / agg.daily / agg.models / collectorErrors / rowStats 六采集器）', async () => {
     const s = await buildSnapshot();
     assert.ok(Number.isFinite(s.builtAt));

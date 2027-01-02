@@ -439,6 +439,7 @@ export function renderBillingCards() {
     // 回退：无 ZCode 自定义配置时按基线服务商渲染
     items = [];
     for (const vendor of BILLING_PROVIDERS) {
+      if (snap.plans?.disabledBillingVendors?.includes(vendor)) continue;
       const q = ab[vendor] || null;
       const v = vendors[vendor] || {};
       const mode = quotaCardMode(q, 'billing-' + vendor);

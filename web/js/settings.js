@@ -280,6 +280,8 @@ const ANTIGRAVITY_QUOTA_FIELDS = [
 
 function renderSettingsBody(p) {
   const qk = p.quotaKeys || {};
+  const showZhipu = !p.disabledBillingVendors?.includes('zhipu') || p.trackedPlans?.includes('zhipu')
+    || qk.zhipu?.token || qk.zhipu?.organizationId || qk.zhipu?.projectId || qk.zhipu?.extraKeys?.length;
   // 智谱「其他 Key」回显：脱敏数组 → 每行「名称 | 掩码」（label 空则只出 key）
   const extraKeysText = (Array.isArray((qk.zhipu || {}).extraKeys) ? qk.zhipu.extraKeys : [])
     .map(x => (x.label ? x.label + ' | ' : '') + (x.apiKey || '')).join('\n');
@@ -309,12 +311,12 @@ function renderSettingsBody(p) {
       ).join('') +
       `<label class="ck"><input id="sAgQuotaSample" type="checkbox"> 保存本次额度采样（含读数相同的情况）</label>` : '') +
     `<hr><div class="qk-hint">额度 / 余额 Key —— 已配置的显示为脱敏（如 <code>88b9…GXlN</code>），不改即保留；清空 = 回退自动发现；输入新值 = 覆盖</div>` +
-    QUOTA_KEY_FIELDS.map(([t, f, label]) =>
+    QUOTA_KEY_FIELDS.filter(([t]) => t !== 'zhipu' || showZhipu).map(([t, f, label]) =>
       `<label>${label}</label>
        <input data-qk-tool="${t}" data-qk-field="${f}" type="text" value="${esc((qk[t] || {})[f] || '')}" placeholder="未配置 · 自动发现" spellcheck="false">`
     ).join('') +
-    `<label>智谱 · 其他 Key（每行「名称 | API Key」；独立于自己账户主 Key 监控，标准 Key 无余额接口仅做健康检测）</label>
-     <textarea data-qk-extra="zhipu" rows="2" spellcheck="false" placeholder="可用api | 20a4...">${esc(extraKeysText)}</textarea>` +
+    (showZhipu ? `<label>智谱 · 其他 Key（每行「名称 | API Key」；独立于自己账户主 Key 监控，标准 Key 无余额接口仅做健康检测）</label>
+     <textarea data-qk-extra="zhipu" rows="2" spellcheck="false" placeholder="可用api | 20a4...">${esc(extraKeysText)}</textarea>` : '') +
     renderAlertsEditor(p) +
     renderPriceOnlineEditor(p) +
     renderPriceEditor(p);

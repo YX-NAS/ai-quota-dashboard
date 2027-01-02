@@ -1,6 +1,6 @@
 # 🎯 AI 额度看板
 
-[English](README.en.md) | 中文 | [v1.9.1 发布说明](https://github.com/YX-NAS/ai-quota-dashboard/releases/tag/v1.9.1)
+[English](README.en.md) | 中文 | [v1.9.2 发布说明](https://github.com/YX-NAS/ai-quota-dashboard/releases/tag/v1.9.2)
 
 macOS 14+（Apple Silicon）发布包内含已编译的桌面卡片。解压后运行 `./start-all.sh`（需要 Node.js ≥22.13）。桌面卡片右键菜单可开关游戏模式或添加游戏。
 
@@ -113,6 +113,8 @@ CODEX_HOME="$HOME/.codex-plus" codex login
 ```
 
 两个账号的 Codex 用量合并展示，同名会话只统计一次。停止监控不删除使用历史。额度接口只能确认当次读数或套餐类型，取消续费后权益可能仍然有效。套餐失效、重复登录或连续三次无法核验时请查看站内通知。
+
+**排除按量服务商** 在本机 `config/plans.json` 的顶层添加 `"disabledBillingVendors": ["zhipu"]` 并刷新，即可停止智谱按量账号的余额查询和密钥检测。看板保留历史用量和成本汇总，也不会修改其他工具的登录。要恢复监控，从列表中移除对应名称即可。订阅额度在「管理套餐」中单独控制。
 
 **OpenAI API · Pro 赠金** 在本机「赠金与流量」中独立显示。打开[官方 Credit grants](https://platform.openai.com/settings/organization/billing/credit-grants)，确认已选中关联订阅的组织。点「更新读数」，按对应行录入到账日、到期日和 Balance 的两个美元金额（左侧剩余、右侧总额）。首期可能按比例发放，详见[订阅赠金说明](https://developers.openai.com/api/docs/guides/chatgpt-api-credits)。
 

@@ -439,14 +439,16 @@ const BASELINE_VENDORS = ['zhipu', 'deepseek', 'bailian', 'moonshot'];
 
 let cache = { at: 0, value: null };
 
-async function collect(tracked) {
+async function collect(tracked, disabled = []) {
   const now = Date.now();
-  const filter = Array.isArray(tracked) ? tracked.join(',') : null;
+  const excluded = new Set(Array.isArray(disabled) ? disabled : []);
+  const filter = JSON.stringify([tracked, [...excluded]]);
   if (cache.value && cache.filter === filter && now - cache.at < CACHE_TTL) return cache.value;
-  const providers = zcodeProviders.load().filter(p => p.billingKind !== 'subscription' ||
-    !Array.isArray(tracked) || tracked.includes(p.vendor));
+  // 在发起任何请求前过滤，避免手动移除的账号又被 ZCode 自动发现。
+  const providers = zcodeProviders.load().filter(p => !excluded.has(p.vendor) &&
+    (p.billingKind !== 'subscription' || !Array.isArray(tracked) || tracked.includes(p.vendor)));
   // 需要查余额的服务商 = 基线 ∪ ZCode 里出现的按量服务商（去重）；key 探测覆盖全部 provider
-  const want = new Set(BASELINE_VENDORS);
+  const want = new Set(BASELINE_VENDORS.filter(v => !excluded.has(v)));
   for (const p of providers) if (p.billingKind === 'payg' && p.vendor && MONEY_BALANCE[p.vendor]) want.add(p.vendor);
   const balances = {};
   const keyChecks = {};
@@ -472,12 +474,14 @@ async function collect(tracked) {
         || { checked: true, ok: false, reason: '探测超时（8s）', checkedAt: Date.now() };
     })),
     // 3) 智谱「其他 Key」探活
-    withTimeout(collectZhipuExtras(providers), 9000).then(r => { zhipuExtraKeys = r || []; }),
+    !excluded.has('zhipu') && withTimeout(collectZhipuExtras(providers), 9000).then(r => { zhipuExtraKeys = r || []; }),
     // 4) 火山方舟：模型清单采集独立于余额桶（无余额接口），结果单独成字段
-    withTimeout(collectVolcengine(providers), 9000)
+    !excluded.has('volcengine') && withTimeout(collectVolcengine(providers), 9000)
       .then(r => { volcengine = r || { available: false, reason: '采集超时（9s）', source: 'ark.cn-beijing.volces.com' }; }),
   ]);
   const value = { ...balances, volcengine, zhipuExtraKeys, providers: zcodeProviders.publicView(providers), keyChecks, vendors: [...want], fetchedAt: now };
+  if (excluded.has('volcengine')) delete value.volcengine;
+  if (excluded.has('zhipu')) delete value.zhipuExtraKeys;
   cache = { at: now, value, filter };
   return value;
 }
